@@ -802,6 +802,7 @@ html[data-detail="lab"] #labPanel{display:block}
         <select id="scenario">
           <optgroup label="Lifecycles">
             <option value="nursery">Stellar nursery</option>
+            <option value="corecollapse">Core-collapse supernova</option>
           </optgroup>
           <optgroup label="Built">
             <option value="solar">Solar System</option>
@@ -1481,6 +1482,7 @@ function makeBody(o) {
     stage: o.stage || null,   // STAGES id, null until evolution attaches
     cls: o.cls || null,       // spectral class (O..Y, WR, C, S, DA..DZ)
     variant: o.variant || null,
+    trackKey: o.trackKey || null,   // optional per-scenario track override
     track: null,
     ageMyr: 0,
     env: 0,                   // circumstellar envelope opacity 0..1
@@ -3040,6 +3042,7 @@ const SCENARIOS = {
   gargantua: { build: buildGargantua, softening: 6,   trail: 44,  speed: 1,   collisions: 'off',   pad: 1.1 },
   slingshot: { build: buildSlingshot, softening: 3,   trail: 300, speed: 0.8, collisions: 'off',   pad: 1.25, select: 'probe', evolution: false },
   nursery:   { build: buildNursery, structures: buildNurseryStructures, softening: 5, trail: 150, speed: 1, collisions: 'merge', pad: 1.2 },
+  corecollapse: { build: buildSupernova, softening: 6, trail: 180, speed: 4, collisions: 'merge', pad: 1.25, gas: false, natalKick: 0 },
   // real systems
   trappist:  { build: buildTrappist,  softening: 2,   trail: 240, speed: 1.2, collisions: 'off',   pad: 1.16 },
   kepler16:  { build: buildKepler16,  softening: 3,   trail: 300, speed: 1,   collisions: 'merge', pad: 1.14 },
@@ -3153,6 +3156,10 @@ const SCENARIO_NOTES = {
   nursery: {
     desc: 'A young association still wrapped in its natal gas: an O star, a B star, a solar twin, an M dwarf and a substellar core, plus a giant molecular cloud with a hot core and a Bok globule.',
     try: 'Run the stellar clock up and watch each mass take its own path: the O star dies first. Left long enough the cloud collapses into a new star.'
+  },
+  corecollapse: {
+    desc: 'A 22 M☉ star burns through its stages and ends as a core-collapse supernova (Type Ic after its Wolf-Rayet phase). The model leaves a black hole: 20% of the mass remains (4.4 M☉), above its 3 M☉ cutoff for a black hole.',
+    try: 'A fireball and expanding shell follow the collapse; the core becomes a black hole with a lensing ring. The blast stays centred (no natal kick is applied). Timing is compressed, so the whole life reaches the supernova in about 1.3 s at the 4× default speed. The outcome and timing are seeded and repeat on every load.'
   },
   universe: {
     desc: 'A seeded cosmic web: galaxy clusters on a jittered lattice, each with spiral, barred, elliptical or irregular members and a bright nucleus, plus dwarf galaxies strung along the filaments and void where the lattice is thin. The whole web turns slowly, so clusters fall together and merge.',
@@ -8007,6 +8014,13 @@ const TRACK_DEFS = {
   }
 };
 
+/* the high-mass track with its timing compressed so a 22 M☉ star reaches
+   core collapse in about 1.6 s at 4×; the stages and mass loss are unchanged */
+TRACK_DEFS.supernova22 = Object.assign({}, TRACK_DEFS.high, {
+  label: 'core-collapse progenitor',
+  life: 0.07377
+});
+
 function trackKeyForMass(m) {
   if (m < EVO_PMS) return 'substellar';
   if (m < 1250) return 'low';
@@ -8116,7 +8130,7 @@ function evoAttach(b, startStage) {
   } else if (b.type === 'star') {
     // main-sequence radius follows mass: R ~ M^0.57, anchored at 16 px = 1 R_sun
     b.baseR = 16 * Math.pow(Math.max(Math.max(b.m, 1) / MSUN, 0.08), 0.57);
-    b.track = mkTrack(trackKeyForMass(b.m), b.m);
+    b.track = mkTrack(b.trackKey || trackKeyForMass(b.m), b.m);
     b.stage = startStage || 'prestellar';
     b.cls = classOfTemp(stageInfo(b.stage).temp);
   } else {
@@ -8439,7 +8453,8 @@ function fireCoreCollapse(b, kind, priorVariant) {
   const rem = nf > 0 ? core : M;
   b.m = rem;
   // documented kick: seeded direction, magnitude fixed by the collapse model
-  const kick = 0.55;
+  // (a scenario can set natalKick: 0 to keep the remnant centred for recording)
+  const kick = state.natalKick != null ? state.natalKick : 0.55;
   const ka = srnd() * TAU;
   b.vx += Math.cos(ka) * kick;
   b.vy += Math.sin(ka) * kick;
@@ -9111,6 +9126,13 @@ function buildNursery() {
   return B;
 }
 
+function buildSupernova() {
+  // 22 M☉ progenitor at rest: the blast stays centred and nothing can miss
+  const b = body(0, 0, 0, 0, 22 * MSUN, 24, '#bcd0ff', 'star');
+  b.trackKey = 'supernova22';   // same high-mass stages, compressed for recording
+  return [b];
+}
+
 function buildNurseryStructures() {
   return [
     { kind: 'gmc', x: -540, y: 250, r: 165, n: 110, alpha: 0.55, hue: '#b9a892',
@@ -9138,6 +9160,7 @@ function evoInitScenario(key, sc) {
   state.pendingGas = state.gasOn ? key : null;
   state.evoLog = [];
   state.evolution = !(sc && sc.evolution === false);
+  state.natalKick = (sc && sc.natalKick != null) ? sc.natalKick : 0.55;
   state.tidesOn = !(sc && sc.tides === false);
   state.stellarClock = state.stellarClock == null ? 1 : state.stellarClock;
   state.structSeq = 0;
@@ -9751,7 +9774,7 @@ const PLAIN_SLIDERS = { 'Sim speed': 'How fast time goes', 'Gravity G': 'Strengt
 const PLAIN_SCENARIOS = {
   solar: 'Our solar system', binary: 'Two suns', figure8: 'Three stars dancing',
   galaxies: 'Two galaxies crashing', gargantua: 'A black hole', slingshot: 'A comet slingshot',
-  nursery: 'Stars being born', trappist: 'Seven planets', kepler16: 'Two suns, one planet',
+  nursery: 'Stars being born', corecollapse: 'A star becomes a black hole', trappist: 'Seven planets', kepler16: 'Two suns, one planet',
   alphacen: 'Our nearest neighbours', pluto: 'Pluto and Charon', kirkwood: 'Gaps in the belt',
   trojans: 'Asteroids sharing an orbit', roche: 'A moon torn apart',
   generated: 'A surprise system', universe: 'A universe', sandbox: 'Empty space'

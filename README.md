@@ -15,7 +15,7 @@ That is all. The page also works as a static site, so it can be served from any 
 
 Choose a scenario in the **Simulation** panel on the left. The default is **Solar System**.
 
-- **Lifecycles:** Stellar nursery
+- **Lifecycles:** Stellar nursery, Core-collapse supernova (a 22 M☉ star ends as a black hole)
 - **Built:** Solar System, Binary Star System, Figure-8 Three-Body, Spiral Galaxy Collision, Black Hole (Accretion Disk), Slingshot / Gravity Assist
 - **Real systems:** TRAPPIST-1, Kepler-16 b, Alpha Centauri, Pluto & Charon
 - **Deep sky:** Pleiades, Algol, Sirius, Antennae, M82, Crab Nebula, M13, Orion
