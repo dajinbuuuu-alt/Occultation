@@ -881,7 +881,7 @@ html[data-detail="lab"] #labPanel{display:block}
       <label class="field">Collisions
         <select id="collisions">
           <option value="merge">Merge (conserve momentum)</option>
-          <option value="bounce">Bounce (e = 0.85)</option>
+          <option value="bounce">Bounce (elastic, e = 1.00)</option>
           <option value="off">None (pass through)</option>
         </select>
       </label>
@@ -1475,7 +1475,7 @@ function makeBody(o) {
     vmax: 0,
     esc: false,
     pinned: false,        // immovable: no gravity, no motion
-    test: false,          // test particle: falls, but pulls on nothing
+    test: !!o.test,       // test particle: falls, but pulls on nothing
     dead: false,
     // --- lifecycle (a layer above `type`) ---
     stage: o.stage || null,   // STAGES id, null until evolution attaches
@@ -1734,14 +1734,33 @@ function specificEnergy(b, heavies) {
   return Number.isFinite(best) ? best : -Infinity;
 }
 
+/* Deep-sky scenes are whole self-gravitating systems, not one primary with
+   satellites: a member is unbound only if it beats the escape speed of the
+   total field, not of its nearest heavier neighbour. */
+function deepField() {
+  let M = 0, cx = 0, cy = 0, vx = 0, vy = 0;
+  for (const p of state.bodies) {
+    if (p.dead || p.test || p.type === 'gas') continue;
+    M += p.m; cx += p.x * p.m; cy += p.y * p.m; vx += p.vx * p.m; vy += p.vy * p.m;
+  }
+  if (M <= 0) return null;
+  return { M, cx: cx / M, cy: cy / M, vx: vx / M, vy: vy / M, eps: Math.max(state.softening || 0, 0.4) };
+}
+function deepEnergy(b, F) {
+  const dx = b.x - F.cx, dy = b.y - F.cy;
+  const dvx = b.vx - F.vx, dvy = b.vy - F.vy;
+  return 0.5 * (dvx * dvx + dvy * dvy) - state.G * F.M / Math.sqrt(dx * dx + dy * dy + F.eps * F.eps);
+}
+
 function unboundCount() {
   if (state.bodies.length < 2) return 0;
-  const H = localPrimaries();
+  const H = localPrimaries(), F = SCENARIOS[state.scenario] && SCENARIOS[state.scenario].deep ? deepField() : null;
   let n = 0;
   for (const b of state.bodies) {
     if (b.dead || b.pinned || b.test) continue;
     if (b.type === 'gas') continue;   // ejecta are meant to leave: not "escaping"
-    if (specificEnergy(b, H) > 0) n++;
+    if (F && /pulsar|neutronstar|magnetar|blackhole|whitedwarf/.test(b.type)) continue;   // the remnant is the system's anchor
+    if ((F ? deepEnergy(b, F) : specificEnergy(b, H)) > 0) n++;
   }
   return n;
 }
@@ -1750,13 +1769,14 @@ function unboundCount() {
 let evTick = 0;
 function trackEvents() {
   if (state.bodies.length < 2) return;
-  const H = localPrimaries();
+  const H = localPrimaries(), F = SCENARIOS[state.scenario] && SCENARIOS[state.scenario].deep ? deepField() : null;
   for (const b of state.bodies) {
     if (b.dead || b.pinned || b.test) continue;
     // a nebula-born star is held by clusterLeash, so the boundary turns it back
     // before it ever leaves: "escaped" would be wrong for every bounce
     if (b.clr != null) continue;
-    const esc = specificEnergy(b, H) > 0;
+    if (F && /pulsar|neutronstar|magnetar|blackhole|whitedwarf/.test(b.type)) continue;
+    const esc = (F ? deepEnergy(b, F) : specificEnergy(b, H)) > 0;
     if (esc && !b.esc) {
       b.esc = true;
       logEvent('escape', nameOf(b) + ' escaped on a hyperbolic path');
@@ -1873,13 +1893,31 @@ function placeAtContact(a, b, ev, rs) {
   b.x = cx + ev.nx * rs * w;       b.y = cy + ev.ny * rs * w;
 }
 
+/** After a bounce moves the pair to a new separation, adjust their relative
+    speed so pair energy stays the same. Momentum and direction are unchanged;
+    this only undoes the work that the numerical move itself did. */
+function bounceEnergyFix(a, b, dOld, dNew) {
+  if (!(state.G > 0) || !(dOld > 0) || !(dNew > 0)) return;
+  const eps = state.softening || 0;
+  const dU = -state.G * a.m * b.m * (1 / Math.sqrt(dNew * dNew + eps * eps) - 1 / Math.sqrt(dOld * dOld + eps * eps));
+  const mt = a.m + b.m, vcx = (a.m * a.vx + b.m * b.vx) / mt, vcy = (a.m * a.vy + b.m * b.vy) / mt;
+  const K = 0.5 * a.m * ((a.vx - vcx) ** 2 + (a.vy - vcy) ** 2) + 0.5 * b.m * ((b.vx - vcx) ** 2 + (b.vy - vcy) ** 2);
+  const target = K - dU;
+  if (K > 0 && target > 0 && target < K) {
+    const s = Math.sqrt(target / K);
+    a.vx = vcx + (a.vx - vcx) * s; a.vy = vcy + (a.vy - vcy) * s;
+    b.vx = vcx + (b.vx - vcx) * s; b.vy = vcy + (b.vy - vcy) * s;
+  }
+}
+
 /** elastic bounce for a pair caught mid-step, using the closing speed */
-function bounceAtContact(a, b, ev, dt) {
+function bounceAtContact(a, b, ev, dt, dEnd) {
   const invA = 1 / a.m, invB = 1 / b.m;
   const vn = (ev.mx * ev.nx + ev.my * ev.ny) / dt;     // negative while closing
-  const j = (-(1 + 0.85) * Math.min(vn, 0)) / (invA + invB);
+  const j = (-(1 + 1) * Math.min(vn, 0)) / (invA + invB);   // restitution 1: fully elastic
   a.vx -= j * ev.nx * invA; a.vy -= j * ev.ny * invA;
   b.vx += j * ev.nx * invB; b.vy += j * ev.ny * invB;
+  if (dEnd !== undefined) bounceEnergyFix(a, b, dEnd, a.r + b.r);
   flash((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, '#bfe6ff', 4);
   return j > 0;
 }
@@ -1893,12 +1931,13 @@ function bounceBodies(a, b) {
   const vn = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
   if (vn > 0) return false;
   const invA = 1 / a.m, invB = 1 / b.m;
-  const j = (-(1 + 0.85) * vn) / (invA + invB);
+  const j = (-(1 + 1) * vn) / (invA + invB);   // restitution 1: fully elastic
   a.vx -= j * nx * invA; a.vy -= j * ny * invA;
   b.vx += j * nx * invB; b.vy += j * ny * invB;
   const corr = (overlap / (invA + invB)) * 0.65;
   a.x -= nx * corr * invA; a.y -= ny * corr * invA;
   b.x += nx * corr * invB; b.y += ny * corr * invB;
+  bounceEnergyFix(a, b, dist, dist + 0.65 * overlap);
   flash((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, '#bfe6ff', 4);
   return true;
 }
@@ -1931,8 +1970,11 @@ function resolveCollisions(dt) {
         merged = true; changed = true;
         if (a.dead) break;
       } else if (ev) {
+        const closing = (ev.mx * ev.nx + ev.my * ev.ny) / dt;
+        if (state.collisions === 'bounce' && closing >= 0) continue;   // already touching and separating
+        const dEnd = Math.sqrt(d2);
         placeAtContact(a, b, ev, rs);
-        if (bounceAtContact(a, b, ev, dt)) changed = true;
+        if (bounceAtContact(a, b, ev, dt, dEnd)) changed = true;
       } else if (bounceBodies(a, b)) {
         changed = true;
       }
@@ -2142,8 +2184,8 @@ function updateConservation() {
 }
 
 /* ------------------------------ scenarios ----------------------------- */
-function body(x, y, vx, vy, m, r, color, type) {
-  return { x, y, vx, vy, m, r, color, type };
+function body(x, y, vx, vy, m, r, color, type, test) {
+  return { x, y, vx, vy, m, r, color, type, test: !!test };
 }
 
 function buildSolar() {
@@ -2625,151 +2667,368 @@ function buildGargantua() {
 }
 
 /* ------------------------------ deep sky --------------------------------
-   Illustrative reconstructions, not solved systems. Each one uses only the
-   existing body/structure/gas machinery; what is real and what is chosen for
-   the screen is spelled out in SCENARIO_NOTES below.
+   Published systems, not scatter plots. Each scene embeds values from the
+   paper or catalogue named in its SCENARIO_NOTES entry. One length scale and
+   one time scale per scene keep G = 1 and 2500 mass units = 1 M_sun exactly;
+   star counts, effective particle masses and display radii are scaled for the
+   700-body canvas and are labelled as such in the note. The form is unchanged:
+   plain body() lists, skyDisc() tracers and the existing structure machinery.
    ------------------------------------------------------------------------ */
 
-/** a thin rotating disc of test particles around a centre, offset by (vx0,vy0) */
-function skyDisc(cx, cy, vx0, vy0, hostMass, n, rad, squash, col) {
-  const B = [];
+const DEEP_G_PC_MYR = 4.4985e-3;        // G in pc^3 / (M_sun Myr^2)
+const KM_S_TO_PC_MYR = 1.022712;        // 1 km/s in pc/Myr
+const ARCSEC_TO_RAD = 1 / 206264.806;
+
+/** pick the length scale L (world units per pc) that makes T (tu per Myr)
+    satisfy L^3 / T^2 = 2500 / G_phys, so G = 1 in the simulator's units. */
+function deepUnits(tuPerMyr) {
+  const L = Math.cbrt(tuPerMyr * tuPerMyr * MU_PER_SUN / DEEP_G_PC_MYR);
+  return { L, T: tuPerMyr, v: L / tuPerMyr };
+}
+const realKmS = (u, kms) => kms * KM_S_TO_PC_MYR * u.v;
+
+/** deterministic low-discrepancy fraction, used instead of srnd() in deep sky */
+function halton(i, base) {
+  let f = 1, r = 0, n = i;
+  while (n > 0) { f /= base; r += f * (n % base); n = Math.floor(n / base); }
+  return r;
+}
+function deepGauss(u1, u2) {
+  const a = Math.max(u1, 1e-9);
+  return Math.sqrt(-2 * Math.log(a)) * Math.cos(TAU * u2);
+}
+
+/** King (1962) projected density, sampled by its cumulative radial profile */
+function kingTable(rc, rt) {
+  const N = 512, cdf = new Float64Array(N + 1);
+  const edge = Math.sqrt(1 + (rt / rc) * (rt / rc));
+  let sum = 0, prev = 0;
+  for (let i = 1; i <= N; i++) {
+    const r = rt * i / N;
+    const f = Math.pow(Math.pow(1 + (r / rc) * (r / rc), -0.5) - 1 / edge, 2);
+    sum += 0.5 * (prev + r * f) * rt / N;
+    cdf[i] = sum; prev = r * f;
+  }
+  for (let i = 1; i <= N; i++) cdf[i] /= sum;
+  return { rt, N, cdf };
+}
+function kingRadius(tab, u) {
+  u = clamp(u, 0, 0.999999);
+  let lo = 0, hi = tab.N;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (tab.cdf[m] < u) lo = m; else hi = m; }
+  const a = tab.cdf[lo], b = tab.cdf[hi];
+  return tab.rt * (lo + (b > a ? (u - a) / (b - a) : 0)) / tab.N;
+}
+
+/** remove net momentum (and, optionally, drift of the centre of mass) */
+function zeroMomentum(B, centre) {
+  let M = 0, x = 0, y = 0, vx = 0, vy = 0;
+  for (const b of B) { M += b.m; x += b.x * b.m; y += b.y * b.m; vx += b.vx * b.m; vy += b.vy * b.m; }
+  if (!(M > 0)) return;
+  vx /= M; vy /= M; x /= M; y /= M;
+  for (const b of B) {
+    b.vx -= vx; b.vy -= vy;
+    if (centre) { b.x -= x; b.y -= y; }
+  }
+}
+
+/** relative Kepler state for semimajor axis a, eccentricity e, true anomaly nu;
+    world units, angle omega measured from +x in the orbital plane. */
+function orbitState(a, e, massTotal, nu, omega) {
+  const G = state.G, p = a * (1 - e * e), q = 1 + e * Math.cos(nu);
+  const r = p / q, h = Math.sqrt(G * massTotal * p);
+  const vr = (G * massTotal / h) * e * Math.sin(nu), vt = h / r;
+  const c = Math.cos(nu), s = Math.sin(nu), co = Math.cos(omega), so = Math.sin(omega);
+  const px = r * c, py = r * s, vpx = vr * c - vt * s, vpy = vr * s + vt * c;
+  return { x: px * co - py * so, y: px * so + py * co, vx: vpx * co - vpy * so, vy: vpx * so + vpy * co };
+}
+function trueAnomalyFromEpoch(periodYr, t0, epochYr, e) {
+  let M = TAU * (((epochYr - t0) / periodYr) % 1);
+  if (M < 0) M += TAU;
+  let E = M;
+  for (let k = 0; k < 12; k++) E -= (E - e * Math.sin(E) - M) / (1 - e * Math.cos(E));
+  return 2 * Math.atan2(Math.sqrt(1 + e) * Math.sin(E / 2), Math.sqrt(1 - e) * Math.cos(E / 2));
+}
+
+/** circular speed in a Plummer-softened point potential */
+function softCircular(M, r, eps) {
+  return Math.sqrt(Math.max(state.G, 0) * M * r * r / Math.pow(r * r + eps * eps, 1.5));
+}
+
+/** exponential disc of massless tracers around a moving nucleus, two loose arms */
+function skyDisc(cx, cy, vx0, vy0, hostMass, n, rd, trunc, eps, col, phase) {
+  const B = [], Ftr = 1 - (1 + trunc / rd) * Math.exp(-trunc / rd);
   for (let i = 0; i < n; i++) {
-    const d = rad * (0.08 + 0.92 * Math.pow(srnd(), 0.62));
-    const a = srnd() * TAU + 2.2 * (d / rad);
-    const x = cx + Math.cos(a) * d;
-    const y = cy + Math.sin(a) * d * (squash || 1);
-    const cv = circVel(x, cy + (y - cy) / (squash || 1), cx, cy, hostMass, 1);
-    B.push(body(x, y, vx0 + cv.vx, vy0 + cv.vy * (squash || 1),
-      0.02 + srnd() * 0.06, 1.4 + srnd() * 1.5, col || '#9db4e0', 'asteroid'));
+    const k = i + 1 + (phase || 0) * 17;
+    let u = halton(k, 2) * Ftr;
+    // x = R/rd from 1 - (1+x)e^-x = u, by Newton's method
+    let x = 1.5;
+    for (let q = 0; q < 9; q++) {
+      const ex = Math.exp(-x), f = 1 - (1 + x) * ex - u, df = x * ex;
+      x = Math.max(1e-4, x - f / Math.max(df, 1e-9));
+    }
+    const R = Math.min(trunc, rd * x);
+    const arm = (i & 1) * Math.PI + 0.62 * Math.log(Math.max(0.2, R / (0.3 * rd))) + (halton(k, 5) - 0.5) * 0.7;
+    const a = (i % 5 < 3) ? arm + (phase || 0) * 1.7 : TAU * halton(k, 7);
+    const px = cx + Math.cos(a) * R, py = cy + Math.sin(a) * R;
+    const vc = softCircular(hostMass, R, eps);
+    const tint = i % 4, c = tint === 0 ? mixHex(col || '#9db4e0', '#ffffff', 0.22) : col || '#9db4e0';
+    B.push(body(px, py, vx0 - Math.sin(a) * vc, vy0 + Math.cos(a) * vc,
+      1, rd * (0.018 + 0.006 * (i % 3)), c, 'asteroid', true));
   }
   return B;
 }
 
-/** M45: a bound open cluster, sub-virial so it holds together long enough to watch */
+/* Gaia DR3 bright Pleiades members (G < 8, 1.9-3.0 pc from the centre):
+   ra, dec (deg), pmra, pmdec (mas/yr), mass_flame (M_sun). The 27 rows are a
+   real catalogue subset; masses are Gaia FLAME photometric estimates. */
+const PLEIADES_GAIA = [
+  [57.29069, 24.05321, 19.079, -46.193, 4.509], [56.20099, 24.28927, 19.849, -44.966, 3.356],
+  [56.29068, 24.83906, 20.218, -46.124, 3.275], [57.47956, 22.24396, 21.218, -42.767, 3.101],
+  [57.43147, 23.71165, 17.869, -45.572, 2.623], [56.83776, 24.11607, 20.344, -45.076, 2.682],
+  [56.51218, 24.52770, 19.582, -44.878, 2.721], [57.34072, 24.38075, 18.567, -45.348, 2.605],
+  [56.74759, 24.51991, 22.272, -47.521, 2.385], [57.49199, 23.84849, 18.378, -45.870, 2.678],
+  [56.87281, 24.28813, 18.551, -46.922, 2.732], [56.45350, 23.14694, 20.514, -45.700, 2.378],
+  [57.71855, 23.96127, 19.945, -45.361, 2.642], [57.12550, 24.34532, 19.609, -45.356, 2.495],
+  [56.83746, 23.80314, 19.096, -45.520, 2.357], [57.40917, 22.53329, 18.218, -44.569, 2.386],
+  [54.77812, 24.70266, 21.689, -47.260, 2.161], [56.85182, 23.91448, 20.049, -44.133, 2.321],
+  [56.61376, 24.25480, 20.450, -44.647, 2.238], [57.32011, 24.39593, 19.736, -44.081, 2.260],
+  [57.48591, 24.34879, 19.505, -44.600, 2.128], [57.29700, 22.60926, 21.057, -47.310, 2.175],
+  [56.86189, 23.67813, 21.724, -45.710, 2.107], [56.41634, 22.69427, 19.830, -44.158, 2.214],
+  [56.46525, 24.03868, 19.806, -45.003, 2.162], [55.92315, 23.64896, 20.234, -45.618, 1.645],
+  [57.35837, 24.24750, 21.249, -46.075, 1.732]
+];
+
+/** M45: 27 real Gaia members plus effective particles closing the 721 M_sun
+    cluster mass, in a King profile with rc = 2.0 pc and rt = 11.28 pc. */
 function buildPleiades() {
-  const B = [];
-  const n = 90, R = 330;
-  const M = n * 1.15 * MSUN;
-  for (let i = 0; i < n; i++) {
-    const d = R * Math.pow(srnd(), 0.55), a = srnd() * TAU;
-    const x = Math.cos(a) * d, y = Math.sin(a) * d;
-    const m = MSUN * (0.35 + Math.pow(srnd(), 2.1) * 5.8);
-    const cv = circVel(x, y, 0, 0, M, 1);
-    B.push(body(x, y, cv.vx * 0.52 + srnd(-0.5, 0.5), cv.vy * 0.52 + srnd(-0.5, 0.5),
-      m, 6 + Math.pow(m / MSUN, 0.57) * 4, '#cfe0ff', 'star'));
+  const B = [], U = deepUnits(400), L = U.L, pc = L, nEff = 153;
+  const RA0 = 56.75, DEC0 = 24.1167, D = 135, cdec = Math.cos(DEC0 * Math.PI / 180);
+  let sumM = 0, pmra0 = 0, pmdec0 = 0;
+  for (const s of PLEIADES_GAIA) { sumM += s[4]; pmra0 += s[2]; pmdec0 += s[3]; }
+  pmra0 /= PLEIADES_GAIA.length; pmdec0 /= PLEIADES_GAIA.length;
+  for (const s of PLEIADES_GAIA) {
+    const x = (s[0] - RA0) * Math.PI / 180 * cdec * D * pc;
+    const y = (s[1] - DEC0) * Math.PI / 180 * D * pc;
+    const vx = realKmS(U, 0.00474047 * (s[2] - pmra0) * D);
+    const vy = realKmS(U, 0.00474047 * (s[3] - pmdec0) * D);
+    B.push(body(x, y, vx, vy, s[4] * MSUN, 600 + s[4] * 160, s[4] > 2.6 ? '#cfe0ff' : '#e4edff', 'star'));
   }
+  const remain = (721 - sumM) * MSUN, meff = remain / nEff;
+  const tab = kingTable(2.0, 11.28), sig = 0.83 / Math.sqrt(3);
+  const cols = ['#cfe0ff', '#e4edff', '#fff0d6', '#ffd9a8'];
+  for (let i = 0; i < nEff; i++) {
+    const k = i + 1, r = kingRadius(tab, (i + 0.5) / nEff) * pc, a = TAU * halton(k, 2);
+    const vx = realKmS(U, sig * deepGauss(halton(k, 3), halton(k, 5)));
+    const vy = realKmS(U, sig * deepGauss(halton(k, 7), halton(k, 11)));
+    B.push(body(Math.cos(a) * r, Math.sin(a) * r, vx, vy, meff,
+      700 + Math.min(600, Math.sqrt(meff / MSUN) * 140), cols[i % 4], 'star'));
+  }
+  zeroMomentum(B, true);
   return B;
 }
 
-/** Algol: the real 4.1:1 mass ratio, put on a watchable separation */
+/** Algol: Baron et al. (2012) masses and orbit. Inner a = 0.0618 AU
+    (2.3 mas at 26.9 pc), e = 0; outer P = 680.168 d, e = 0.227, and
+    a = 2.70 AU chosen so the published masses and period agree. Both orbits
+    use one scale (a_in = 45 units), so their real period ratio survives. */
 function buildAlgol() {
-  const B = [];
-  const m1 = 3.17 * MSUN, m2 = 0.77 * MSUN, d = 96;
-  const vrel = Math.sqrt(state.G * (m1 + m2) / d);
-  B.push(body(-d * m2 / (m1 + m2), 0, 0, -vrel * m2 / (m1 + m2), m1, 30, '#cfd9ff', 'star'));
-  B.push(body(d * m1 / (m1 + m2), 0, 0, vrel * m1 / (m1 + m2), m2, 14, '#ffd166', 'star'));
+  const B = [], G = state.G;
+  const m1 = 3.17 * MSUN, m2 = 0.70 * MSUN, m3 = 1.76 * MSUN;
+  const m12 = m1 + m2, mtot = m12 + m3;
+  const aIn = 45, aOut = aIn * (2.70 / 0.0618), eOut = 0.227;
+  const ri = orbitState(aIn, 0, m12, Math.PI / 2, 0);
+  const ro = orbitState(aOut, eOut, mtot, Math.PI, 0);       // start at outer apastron
+  const bx = -m3 / mtot * ro.x, by = -m3 / mtot * ro.y;
+  const bvx = -m3 / mtot * ro.vx, bvy = -m3 / mtot * ro.vy;
+  B.push(body(bx + ri.x * m2 / m12, by + ri.y * m2 / m12,
+    bvx + ri.vx * m2 / m12, bvy + ri.vy * m2 / m12, m1, 13, '#cfd9ff', 'star'));
+  B.push(body(bx - ri.x * m1 / m12, by - ri.y * m1 / m12,
+    bvx - ri.vx * m1 / m12, bvy - ri.vy * m1 / m12, m2, 8, '#ffd166', 'star'));
+  B.push(body(bx + ro.x, by + ro.y, bvx + ro.vx, bvy + ro.vy, m3, 10, '#fff0d6', 'star'));
+  zeroMomentum(B, false);
   return B;
 }
 
-/** Sirius: the A-type primary and its white-dwarf companion, widened for the eye */
+/** Sirius: Bond et al. (2017) masses and true Kepler orbit, with the phase
+    propagated from their periastron epoch to 2026.99. Viewed face-on. */
 function buildSirius() {
-  const B = [];
-  const m1 = 2.06 * MSUN, m2 = 1.02 * MSUN, d = 300;
-  const vrel = Math.sqrt(state.G * (m1 + m2) / d);
-  B.push(body(-d * m2 / (m1 + m2), 0, 0, -vrel * m2 / (m1 + m2), m1, 22, '#cad7ff', 'star'));
-  B.push(body(d * m1 / (m1 + m2), 0, 0, vrel * m1 / (m1 + m2), m2, 6, '#e8f4ff', 'whitedwarf'));
+  const B = [], m1 = 2.063 * MSUN, m2 = 1.018 * MSUN, mt = m1 + m2;
+  const a = 240, e = 0.59142, nu = trueAnomalyFromEpoch(50.1284, 1994.5715, 2026.99, e);
+  const r = orbitState(a, e, mt, nu, 149.161 * Math.PI / 180);
+  B.push(body(-r.x * m2 / mt, -r.y * m2 / mt, -r.vx * m2 / mt, -r.vy * m2 / mt, m1, 22, '#cad7ff', 'star'));
+  B.push(body(r.x * m1 / mt, r.y * m1 / mt, r.vx * m1 / mt, r.vy * m1 / mt, m2, 6, '#e8f4ff', 'whitedwarf'));
+  zeroMomentum(B, false);
   return B;
 }
 
-/** the Antennae: two discs already overlapping, each with a nucleus */
+/** the Antennae: Karl et al. (2010) progenitor masses and orbit. Two live
+    nuclei carry 3.10e11 M_sun each; their exponential discs are massless
+    tracers (110 + 110). The pair starts at 30 kpc on the model orbit
+    (rp = 10.4 kpc, r_apo = 168 kpc), with speed 334 km/s from vis-viva. */
 function buildAntennae() {
-  const B = [];
-  const A = 260, ma = 90000, mb = 70000;
-  B.push(body(-A, 0, 0.12, 2.8, ma, 22, '#ffe0a0', 'star'));
-  B.push(body(A * 0.9, 40, -0.1, -2.4, mb, 19, '#ffd0a0', 'star'));
-  for (const b of skyDisc(-A, 0, 0.12, 2.8, ma, 120, 210, 1, '#9db4e0')) B.push(b);
-  for (const b of skyDisc(A * 0.9, 40, -0.1, -2.4, mb, 100, 170, 1, '#c0a8e0')) B.push(b);
+  const B = [], U = deepUnits(10), kpc = 1000 * U.L, M = 3.10e11 * MSUN;
+  const eps = 0.5 * kpc, r0 = 30 * kpc, rp = 10.4 * kpc, a = 0.5 * (r0 + rp);
+  const vrel = Math.sqrt(state.G * 2 * M * (1 / r0 - 1 / (2 * a)));
+  B.push(body(-r0 / 2, 0, 0, -vrel / 2, M, 0.36 * kpc, '#ffe0a0', 'star'));
+  B.push(body(r0 / 2, 0, 0, vrel / 2, M, 0.32 * kpc, '#ffd0a0', 'star'));
+  for (const b of skyDisc(-r0 / 2, 0, 0, -vrel / 2, M, 110, 3.5 * kpc, 11 * kpc, eps, '#9db4e0', 1)) B.push(b);
+  for (const b of skyDisc(r0 / 2, 0, 0, vrel / 2, M, 110, 4.0 * kpc, 12 * kpc, eps, '#c0a8e0', 2)) B.push(b);
   return B;
 }
 
-/** M82: a starburst disc seen nearly edge-on, with young clusters at the core */
+/** M82: Yun et al. (2018) baryonic model: 2e9 bulge + 8e9 exponential disc,
+    rd = 0.6 kpc, outer radius 5 kpc, inclination 80 deg shown by squash 0.28.
+    30 starburst clusters (3e7 in total, inside 250 pc) and 24 wind tracers at
+    600 km/s are part of the disc budget / massless tracers respectively. */
 function buildM82() {
-  const B = [];
-  const M = 120000;
-  B.push(body(0, 0, 0, 0, M, 24, '#ffe0a0', 'star'));
-  for (const b of skyDisc(0, 0, 0, 0, M, 150, 300, 0.28, '#e8c090')) B.push(b);
-  // the burst: hot young stars crowded into the middle
-  for (let i = 0; i < 46; i++) {
-    const d = 70 * Math.pow(srnd(), 0.6), a = srnd() * TAU;
-    const x = Math.cos(a) * d, y = Math.sin(a) * d * 0.28;
-    const cv = circVel(x, y, 0, 0, M, 1);
-    B.push(body(x, y, cv.vx, cv.vy, MSUN * (6 + srnd() * 18), 5 + srnd() * 4, '#bcd0ff', 'star'));
+  const B = [], U = deepUnits(4), kpc = 1000 * U.L, squash = 0.28;
+  const eps = 0.1 * kpc, rd = 0.6 * kpc, Rmax = 5 * kpc;
+  const Mstar = 0.6e9 * MSUN, Mclu = 3e7 * MSUN, Mbulge = 2e9 * MSUN + Mstar;
+  const Mdisc = 8e9 * MSUN - Mstar - Mclu;
+  const Ftr = 1 - (1 + Rmax / rd) * Math.exp(-Rmax / rd);
+  const Menc = r => Math.min(Mdisc, Mdisc * (1 - (1 + r / rd) * Math.exp(-r / rd)) / Ftr);
+  B.push(body(0, 0, 0, 0, Mbulge, 0.34 * kpc, '#ffe0a0', 'star'));
+  const nD = 160, md = Mdisc / nD;
+  for (let i = 0; i < nD; i++) {
+    const k = i + 1, u = halton(k, 2) * Ftr;
+    let x = 1.5;
+    for (let q = 0; q < 9; q++) { const ex = Math.exp(-x); x = Math.max(1e-4, x - (1 - (1 + x) * ex - u) / Math.max(x * ex, 1e-9)); }
+    const R = Math.min(Rmax, rd * x), a = TAU * halton(k, 3);
+    const px = Math.cos(a) * R, py = Math.sin(a) * R * squash, r2 = hypot(px, py);
+    const vc = Math.sqrt(state.G * (Mbulge + Menc(r2)) / Math.max(r2, eps));
+    const col = i % 4 === 0 ? '#f0cc9a' : '#d8a878';
+    B.push(body(px, py, -Math.sin(a) * vc, Math.cos(a) * vc, md, 0.035 * kpc, col, 'star'));
   }
+  // HST-like census: 197 clusters, 1e4-1e6 M_sun each, scaled to 30 bodies
+  const w = []; let sw = 0;
+  for (let i = 0; i < 30; i++) { const v = Math.pow(10, 4 + 2 * halton(i + 1, 5)); w.push(v); sw += v; }
+  for (let i = 0; i < 30; i++) {
+    const k = i + 31, R = 0.25 * kpc * Math.pow(halton(k, 2), 0.7), a = TAU * halton(k, 3);
+    const px = Math.cos(a) * R, py = Math.sin(a) * R * squash, r2 = hypot(px, py);
+    const vc = Math.sqrt(state.G * (Mbulge + Menc(r2)) / Math.max(r2, eps));
+    const kick = 0.035 * vc;
+    B.push(body(px, py, -Math.sin(a) * vc + kick * deepGauss(halton(k, 7), halton(k, 11)),
+      Math.cos(a) * vc + kick * deepGauss(halton(k, 13), halton(k, 17)),
+      Mclu * w[i] / sw, (0.15 + 0.12 * halton(k, 19)) * kpc, i % 3 ? '#bcd0ff' : '#9fc4ff', 'star'));
+  }
+  // warm ionised superwind: 600 km/s, a pair of tracers in each cone
+  const vw = realKmS(U, 600);
+  for (let i = 0; i < 24; i++) {
+    const k = i + 1, side = i < 12 ? 1 : -1, R = (0.2 + 0.9 * halton(k, 2)) * kpc;
+    const px = (halton(k, 3) - 0.5) * 1.2 * R, py = side * (0.12 + 0.3 * halton(k, 5)) * kpc * squash;
+    const taper = 0.75 + 0.25 * halton(k, 7);
+    B.push(body(px, py, 0.16 * vw * (halton(k, 11) - 0.5), side * vw * taper,
+      1, 0.022 * kpc, '#8fd8ff', 'star', true));
+  }
+  zeroMomentum(B, true);
   return B;
 }
 
-/** Crab: a pulsar at the centre of its own expanding ejecta */
+/** Crab: pulsar (mass assumed 1.4 M_sun, not measured directly) plus 150
+    ejecta clumps totalling 7 M_sun (JWST 2024). The 6:4 sky shape expands
+    homologously; the outer edge moves at 1500 km/s, inside the observed
+    700-1800 km/s range. */
 function buildCrab() {
-  const B = [];
-  B.push(body(0, 0, 0, 0, 1.4 * MSUN, 4, '#e8f4ff', 'neutronstar'));
-  for (let i = 0; i < 150; i++) {
-    const a = srnd() * TAU, d = 30 + srnd() * 40;
-    const sp = 3.2 + srnd() * 1.4;
-    B.push(body(Math.cos(a) * d, Math.sin(a) * d, Math.cos(a) * sp, Math.sin(a) * sp,
-      0.02 + srnd() * 0.08, 2 + srnd() * 2.4, i % 3 ? '#ff9a78' : '#ffd0a0', 'asteroid'));
-  }
-  return B;
-}
-
-/** M13: a dense globular with a softened kernel, deliberately scaled down in count */
-function buildM13() {
-  const B = [];
-  const n = 400, R = 240;
-  const M = n * 1.1 * MSUN;
+  const B = [], U = deepUnits(510000), R = 1.5 * U.L, vout = realKmS(U, 1500);
+  B.push(body(0, 0, 0, 0, 1.4 * MSUN, 0.009 * R, '#e8f4ff', 'pulsar'));
+  const n = 150, me = 7 * MSUN / n, ax = 0.6667, tilt = 0.32, ct = Math.cos(tilt), st = Math.sin(tilt);
   for (let i = 0; i < n; i++) {
-    // Plummer-like: most stars inside half the radius
-    const u = srnd();
-    const d = R * Math.sqrt(u / (1 - u * 0.86)) * 0.55;
-    const a = srnd() * TAU;
-    const x = Math.cos(a) * d, y = Math.sin(a) * d;
-    const m = MSUN * (0.3 + Math.pow(srnd(), 2.4) * 2.2);
-    const cv = circVel(x, y, 0, 0, M, 1);
-    B.push(body(x, y, cv.vx * 0.7, cv.vy * 0.7, m, Math.min(7, 3 + m / MSUN * 2), '#fff0d6', 'star'));
+    const k = i + 1, th = TAU * halton(k, 2);
+    // ellipse boundary in the rotated frame, with radius fraction from 0.28 to 1
+    const rb = R / Math.sqrt(Math.cos(th) * Math.cos(th) + Math.sin(th) * Math.sin(th) / (ax * ax));
+    const f = 0.28 + 0.72 * Math.cbrt(halton(k, 3));
+    const ex = rb * Math.cos(th), ey = rb * Math.sin(th) * ax;
+    const x = ex * ct - ey * st, y = ex * st + ey * ct;
+    const vx = vout * f * Math.cos(th), vy = vout * f * Math.sin(th);
+    const col = i % 4 === 0 ? '#7fd8ff' : i % 3 === 0 ? '#ffd0a0' : '#ff9a78';
+    B.push(body(x, y, vx, vy, me, (0.0035 + 0.002 * halton(k, 5)) * R, col, 'asteroid'));
   }
+  zeroMomentum(B, false);
   return B;
 }
 
-/** Orion: a molecular cloud with protostars already burning inside it */
+/** M13: King profile with rc = 1.28 pc, rt = 43.4 pc, c = 1.53, total
+    mass 4.86e5 M_sun and central dispersion near 8.4 km/s. 360 effective
+    particles; velocities scaled to the 2D virial ratio of the realization. */
+function buildM13() {
+  const B = [], U = deepUnits(1000), L = U.L, n = 360, eps = 0.06 * L;
+  const M = 4.86e5 * MSUN, me = M / n, tab = kingTable(1.28, 43.4);
+  const cols = ['#fff0d6', '#ffe6c2', '#f2f6ff'];
+  for (let i = 0; i < n; i++) {
+    const k = i + 1, r = kingRadius(tab, (i + 0.5) / n) * L, a = TAU * halton(k, 2);
+    const sig = realKmS(U, 6);
+    const vx = sig * deepGauss(halton(k, 3), halton(k, 5)), vy = sig * deepGauss(halton(k, 7), halton(k, 11));
+    const col = i % 17 === 0 ? '#ffc58a' : i % 13 === 0 ? '#bcd6ff' : cols[i % 3];
+    B.push(body(Math.cos(a) * r, Math.sin(a) * r, vx, vy, me, (0.025 + 0.006 * (i % 4)) * L, col, 'star'));
+  }
+  // scale the realization to virial equilibrium in its own softened 2D field
+  let W = 0, K = 0, vx0 = 0, vy0 = 0;
+  for (let i = 0; i < n; i++) {
+    const a = B[i]; K += 0.5 * a.m * (a.vx * a.vx + a.vy * a.vy); vx0 += a.vx; vy0 += a.vy;
+    for (let j = i + 1; j < n; j++) {
+      const b = B[j], dx = b.x - a.x, dy = b.y - a.y;
+      W -= state.G * a.m * b.m / Math.sqrt(dx * dx + dy * dy + eps * eps);
+    }
+  }
+  vx0 /= n; vy0 /= n;
+  const scale = Math.sqrt(Math.max(0.01, -W / (2 * Math.max(K, 1e-30))));
+  for (const b of B) { b.vx = (b.vx - vx0) * scale; b.vy = (b.vy - vy0) * scale; }
+  zeroMomentum(B, true);
+  return B;
+}
+
+/** Orion: theta1 Ori A-E relative positions and plane-of-sky velocities
+    from the diffraction-astrometry table (offsets from C, +W/+N arcsec);
+    theta2 Ori A and B use Gaia-era sky positions. Seven real massive
+    systems plus 120 effective ONC members completing 1150 M_sun in 0.7 pc. */
+function orionUnits() { return deepUnits(400); }
 function buildOrion() {
-  const B = [];
-  const M = 6000;
-  B.push(body(0, 0, 0, 0, M, 20, '#bcd0ff', 'star'));       // the Trapezium core
-  const young = [[210, -120, 14], [-230, 150, 20], [140, 240, 26], [-190, -240, 32], [300, 60, 40]];
-  for (const [x, y, m] of young) {
-    const cv = circVel(x, y, 0, 0, M, 1);
-    B.push(body(x, y, cv.vx, cv.vy, m * MSUN, 7 + m, '#dfe8ff', 'star'));
+  const B = [], U = orionUnits(), L = U.L, D = 412, pcPerArcsec = D / 206264.806;
+  // [label, xWest", yNorth", vWest km/s, vNorth km/s, M_sun, radius L, colour]
+  const real = [
+    ['A', 9.62, 8.62, -1.71, -1.54, 14, 0.012, '#cfd9ff'],
+    ['B', 4.99, 16.17, 0.41, 1.34, 15, 0.013, '#dfe8ff'],
+    ['C', 0, 0, 0, 0, 45, 0.017, '#bcd0ff'],
+    ['D', -11.87, 6.36, -0.79, 0.43, 18, 0.014, '#e6edff'],
+    ['E', 10.40, 13.06, 3.55, 4.46, 5.48, 0.008, '#ffd6a0'],
+    ['theta2 A', 96.18, -94.98, 0, 0, 39, 0.016, '#b8d2ff'],
+    ['theta2 B', 148.53, -97.94, 0, 0, 9, 0.010, '#dfe8ff']
+  ];
+  let realMass = 0, rcx = 0, rcy = 0, rvx = 0, rvy = 0;
+  for (const s of real) { rcx += s[1] * s[5]; rcy += s[2] * s[5]; rvx += s[3] * s[5]; rvy += s[4] * s[5]; realMass += s[5]; }
+  rcx /= realMass; rcy /= realMass; rvx /= realMass; rvy /= realMass;
+  for (const s of real) {
+    const x = (s[1] - rcx) * pcPerArcsec * L, y = (s[2] - rcy) * pcPerArcsec * L;
+    B.push(body(x, y, realKmS(U, s[3] - rvx), realKmS(U, s[4] - rvy),
+      s[5] * MSUN, Math.max(0.006 * L, s[6] * L), s[7], 'star'));
   }
-  for (let i = 0; i < 40; i++) {
-    const a = srnd() * TAU, d = 120 + srnd() * 260;
-    const cv = circVel(Math.cos(a) * d, Math.sin(a) * d, 0, 0, M, 1);
-    B.push(body(Math.cos(a) * d, Math.sin(a) * d, cv.vx, cv.vy,
-      MSUN * (0.15 + srnd() * 1.4), 3 + srnd() * 3, '#ffe9b8', 'star'));
+  const nEff = 120, me = (1150 - realMass) * MSUN / nEff, tab = kingTable(0.18, 0.70), sig = 2.26;
+  for (let i = 0; i < nEff; i++) {
+    const k = i + 1, r = kingRadius(tab, (i + 0.5) / nEff) * L, a = TAU * halton(k, 2);
+    const vx = realKmS(U, sig * deepGauss(halton(k, 3), halton(k, 5)));
+    const vy = realKmS(U, sig * deepGauss(halton(k, 7), halton(k, 11)));
+    B.push(body(Math.cos(a) * r, Math.sin(a) * r, vx, vy, me, 0.0045 * L,
+      i % 4 === 0 ? '#ffe9b8' : '#fff0d6', 'star'));
   }
+  zeroMomentum(B, false);
   return B;
 }
 
 function buildOrionStructures() {
+  const L = orionUnits().L, pc = 1 * L;
   return [
-    { kind: 'gmc', x: 0, y: 0, r: 430, n: 160, alpha: 0.5, hue: '#b98a6a', mass: 0 },
-    { kind: 'hmc', x: 40, y: -30, r: 70, n: 90, alpha: 0.85, hue: '#ffb070', mass: 0 },
-    { kind: 'bok', x: -380, y: 300, r: 90, n: 80, alpha: 0.5, hue: '#8f7f70', mass: 0 }
+    { kind: 'gmc', x: 0, y: 0, r: 1.2 * pc, n: 160, alpha: 0.5, hue: '#b98a6a', mass: 0 },
+    { kind: 'hmc', x: 0.03 * pc, y: 0.025 * pc, r: 0.12 * pc, n: 90, alpha: 0.85, hue: '#ffb070', mass: 0 },
+    { kind: 'nebula', x: -0.15 * pc, y: 0.90 * pc, r: 0.30 * pc, n: 80, alpha: 0.48, hue: '#ff9a78', mass: 0 }
   ];
 }
 
 function buildCrabStructures() {
+  const R = 1.5 * deepUnits(510000).L;
   return [
-    { kind: 'nebula', x: 0, y: 0, r: 190, n: 200, alpha: 0.32, hue: '#ff9a78', mass: 0 },
-    { kind: 'nebula', x: 0, y: 0, r: 105, n: 120, alpha: 0.28, hue: '#7fd8ff', mass: 0 }
+    { kind: 'nebula', x: 0, y: 0, r: 0.98 * R, n: 200, alpha: 0.32, hue: '#ff9a78', mass: 0 },
+    { kind: 'nebula', x: 0, y: 0, r: 0.58 * R, n: 120, alpha: 0.28, hue: '#7fd8ff', mass: 0 }
   ];
 }
 
@@ -2792,16 +3051,16 @@ const SCENARIOS = {
   roche:     { build: buildRoche,     softening: 3,   trail: 90,  speed: 1,   collisions: 'off',   pad: 1.18 },
   generated: { build: () => buildGenerated(state.seed), softening: 4, trail: 180, speed: 1, collisions: 'merge', pad: 1.15 },
   universe:  { build: () => buildUniverse(state.seed),  softening: 90, trail: 0, speed: 0.5, collisions: 'off', pad: 1.08, evolution: false, gas: false },
-  // deep sky: illustrative reconstructions, not solved systems
-  pleiades:  { build: buildPleiades,  softening: 6,  trail: 90,  speed: 1.2, collisions: 'off', pad: 1.1, gas: false },
-  algol:     { build: buildAlgol,     softening: 3,  trail: 300, speed: 1,   collisions: 'off', pad: 1.2, gas: false },
-  sirius:    { build: buildSirius,    softening: 3,  trail: 320, speed: 1,   collisions: 'off', pad: 1.2, gas: false },
-  antennae:  { build: buildAntennae,  softening: 9,  trail: 40,  speed: 0.9, collisions: 'off', pad: 1.05, evolution: false, gas: false },
-  m82:       { build: buildM82,       softening: 7,  trail: 40,  speed: 0.9, collisions: 'off', pad: 1.05, gas: false },
-  crab:      { build: buildCrab,      softening: 3,  trail: 150, speed: 1.1, collisions: 'off', pad: 1.15, evolution: false, gas: false,
+  // deep sky: published systems, scaled into simulator units; see notes
+  pleiades:  { build: buildPleiades,  softening: 0.08 * deepUnits(400).L, trail: 90,  speed: 1.2, collisions: 'off', pad: 1.12, evolution: false, tides: false, deep: true, gas: false },
+  algol:     { build: buildAlgol,     softening: 2,  trail: 180, speed: 3,   collisions: 'off', pad: 1.08, evolution: false, tides: false, gas: false },
+  sirius:    { build: buildSirius,    softening: 2,  trail: 320, speed: 2,   collisions: 'off', pad: 1.2, evolution: false, tides: false, gas: false },
+  antennae:  { build: buildAntennae,  softening: 0.5 * 1000 * deepUnits(10).L, trail: 90, speed: 4.0, collisions: 'off', pad: 1.15, evolution: false, tides: false, deep: true, gas: false },
+  m82:       { build: buildM82,       softening: 0.1 * 1000 * deepUnits(4).L, trail: 60, speed: 0.55, collisions: 'off', pad: 1.15, evolution: false, tides: false, deep: true, gas: false },
+  crab:      { build: buildCrab,      softening: 0.014 * deepUnits(510000).L, trail: 120, speed: 0.55, collisions: 'off', pad: 1.8, evolution: false, tides: false, deep: true, gas: false,
                structures: buildCrabStructures },
-  m13:       { build: buildM13,       softening: 26, trail: 70,  speed: 1.2, collisions: 'off', pad: 1.08, gas: false },
-  orion:     { build: buildOrion,     softening: 6,  trail: 120, speed: 1,   collisions: 'off', pad: 1.1, gas: false,
+  m13:       { build: buildM13,       softening: 0.06 * deepUnits(1000).L, trail: 55, speed: 0.55, collisions: 'off', pad: 1.15, evolution: false, tides: false, deep: true, gas: false },
+  orion:     { build: buildOrion,     softening: 0.013 * deepUnits(400).L, trail: 40, speed: 0.35, collisions: 'off', pad: 1.6, evolution: false, tides: false, deep: true, gas: false,
                structures: buildOrionStructures },
   sandbox:   { build: () => [],       softening: 4,   trail: 140, speed: 1,   collisions: 'merge', pad: 1.2 }
 };
@@ -2848,36 +3107,36 @@ const SCENARIO_NOTES = {
     try: 'Compare the two paths. The small one traces the big circle; the big one only wobbles.'
   },
   pleiades: {
-    desc: 'A young open cluster: 90 stars with a spread of masses, bound to each other and to nothing else.',
-    try: 'Left running, the massive stars outpace the small ones. Real: the age (about 100 Myr), the mass range, the small spread of velocities. Illustrative: the star count and the scale, since M45 spans several parsecs and holds hundreds of stars.'
+    desc: 'M45: 27 real Gaia DR3 bright members plus effective particles sharing 721 M☉, in a King profile (rc 2.0 pc, rt 11.28 pc) with 0.83 km/s 3D velocity dispersion (Gao 2019; Lodieu 2019; Gaia 2023).',
+    try: 'Count: 180 shown, scaled from 1,355 catalogued members. Named positions and motions are real; collective masses and display radii are effective. Evolution starts off. Try slowing it and watching the core and halo.'
   },
   algol: {
-    desc: 'An unequal pair on a close orbit, the brighter star being eclipsed every turn.',
-    try: 'Open Study, Curves, and switch Phase fold on: the deeper dip comes every other turn. Real: the 4.1:1 mass ratio, the eclipse geometry, the deeper primary. Illustrative: the absolute scale, since the real separation is a few stellar radii.'
+    desc: 'Beta Persei: Aa1 3.17, Aa2 0.70 and Ab 1.76 M☉; P 2.867328 d (e 0) and 680.168 d (e 0.227); a 0.0618 and 2.70 AU (Baron et al. 2012).',
+    try: 'Both orbits use one scale, so the 237:1 period ratio is real. The view is face-on, not the 83.7° sky projection. The close pair is fast: zoom in and lower the speed.'
   },
   sirius: {
-    desc: 'An A-type star and the white dwarf that orbits it, 260 units apart instead of 20 AU.',
-    try: 'Select the small companion. It circles the empty point between them. Real: the 2:1 mass ratio and the white-dwarf companion. Illustrative: the radii and the separation.'
+    desc: 'Sirius A 2.063 M☉ and B 1.018 M☉; a 19.78 AU, P 50.1284 yr, e 0.59142, phase from T0 1994.5715 (Bond et al. 2017).',
+    try: 'Only the length is scaled. The orbit is shown face-on, so the published 136.3° inclination is not projected. Display radii are far larger than the real stars.'
   },
   antennae: {
-    desc: 'Two discs already overlapping, their outer stars being dragged into tails.',
-    try: 'The edges go first: the tails stretch out long before the cores meet. Real: the interaction geometry of two comparable spirals. Illustrative: the body count (220) and the scale.'
+    desc: 'NGC 4038/4039 from Karl et al. (2010): 3.10e11 M☉ each; disc scales 3.5 and 4.0 kpc; rp 10.4 kpc, e 0.884; started at 30 kpc with 334 km/s infall. Nuclei today are 6.3 kpc apart in sky projection (Hibbard 2001; Renaud 2018).',
+    try: 'This is a pre-encounter reconstruction, not today’s sky. Nuclei are live; 220 disc particles are massless tracers. Halos are point masses and gas is absent, so the published extended-halo vmax (189/198 km/s) is not the tracer speed. Evolution is off.'
   },
   m82: {
-    desc: 'A disc seen almost edge-on with a knot of young stars bursting in its middle.',
-    try: 'Look along the disc: the young stars sit in a knot at the middle rather than spread through it. Real: the edge-on starburst morphology and the central concentration. Illustrative: the star-formation rate, with the count and timing chosen for the screen.'
+    desc: 'M82 from Yun et al. (2018): 2e9 M☉ bulge and 8e9 M☉ disc, scale 0.6 kpc, radius 5 kpc, 80° inclination; 600 km/s warm wind. 197 HST clusters of 1e4-1e6 M☉ are scaled to 30 (Lim et al. 2013).',
+    try: 'The dark halo is omitted, so the outer rotation is lower than the full published curve. The disc is squashed for the 80° view. 24 wind tracers are massless and leave the frame. Display radii and particle masses are scaled; evolution is off.'
   },
   crab: {
-    desc: 'A pulsar sitting in the middle of the debris it threw off, still moving outward.',
-    try: 'Left running, the ejecta keep moving away from the pulsar. Real: expansion around a central neutron star. Illustrative: the shell structure, since the filaments are drawn, not simulated.'
+    desc: 'Crab Nebula: pulsar 1.4 M☉ (assumed; no direct measurement), 7 M☉ ejecta (JWST 2024) and 1500 km/s outer expansion, in the observed 700-1800 km/s range; 6:4 sky shape at 1.9 kpc (VLBI 2023).',
+    try: '150 clumps are effective and the glow is illustrative. Expansion is homologous and unbound, as observed, so the camera is padded. Older ejecta estimates are 2-5 M☉. Evolution is off.'
   },
   m13: {
-    desc: 'A dense globular cluster: 400 stars in a Plummer-like profile, softened so the core does not lock up.',
-    try: 'The core stays crowded while the halo thins. Real: the density profile. Illustrative: the star count, scaled down from several hundred thousand, which makes the crossing time illustrative too.'
+    desc: 'M13: 4.86e5 M☉, projected half-light radius 5.78 pc, core 1.28 pc, concentration 1.53, tidal radius 43.4 pc, central dispersion about 8.4 km/s (Harris 2010; Baumgardt catalog).',
+    try: '360 effective particles are scaled from the real stellar population, with masses completing the total and velocities set to the model’s 2D virial balance. Radii and softening are display/numerical; evolution starts off.'
   },
   orion: {
-    desc: 'A molecular cloud with a hot core and protostars already burning inside it.',
-    try: 'The young stars sit inside their own cloud. Real: the collapse and outflow geometry. Illustrative: the gas mass and the timescales.'
+    desc: 'ONC/Trapezium: theta1 Ori A-E positions and velocities relative to C, plus theta2 Ori A/B; masses A 14, B 15, C 45, D 18, E 5.48, theta2 A 39, B 9 M☉; cluster 1150 M☉ in 0.7 pc, 2.26 km/s (2017 Trapezium dynamics; ONC 2024; 412 pc).',
+    try: 'A-D are multiple systems, so these are collapsed system estimates. 120 cluster members are effective bodies; M43 sits at its real offset north. Sky positions are projected; display radii and cloud glow are illustrative. Evolution is off.'
   },
   kirkwood: {
     desc: 'A dense belt with one eccentric giant, left to run.',
@@ -2939,7 +3198,7 @@ function fitCamera(pad = 1.15) {
   const availH = Math.max(220, H - ins.t - ins.b);
   const w = Math.max(maxx - minx, 60);
   const h = Math.max(maxy - miny, 60);
-  const zoom = clamp(Math.min(availW / (w * pad), availH / (h * pad)), 0.0006, 9);
+  const zoom = clamp(Math.min(availW / (w * pad), availH / (h * pad)), 1e-7, 9);
   cam.zoom = zoom;
   cam.x = (minx + maxx) / 2 - (ins.l + availW / 2 - W / 2) / zoom;
   cam.y = (miny + maxy) / 2 - (ins.t + availH / 2 - H / 2) / zoom;
@@ -2948,7 +3207,7 @@ function fitCamera(pad = 1.15) {
 function zoomAt(sx, sy, factor) {
   const wx = (sx - W / 2) / cam.zoom + cam.x;
   const wy = (sy - H / 2) / cam.zoom + cam.y;
-  cam.zoom = clamp(cam.zoom * factor, 0.0006, 14);   // far enough out to frame a cosmic web
+  cam.zoom = clamp(cam.zoom * factor, 1e-7, 14);   // far enough out to frame a cosmic web
   cam.x = wx - (sx - W / 2) / cam.zoom;
   cam.y = wy - (sy - H / 2) / cam.zoom;
 }
@@ -5301,10 +5560,12 @@ function substepPlan() {
       const dx = b.x - dom.x, dy = b.y - dom.y;
       const r = Math.hypot(dx, dy) + Math.max(state.softening, 0.4);
       const v = Math.hypot(b.vx - dom.vx, b.vy - dom.vy);
-      const need = (nominal * v) / (0.1 * r);
+      // Elastic bounces are far more sensitive to the impact speed than a merge
+      // or a fly-by, so resolve a bounce contact more finely.
+      const need = (nominal * v) / ((state.collisions === 'bounce' ? 0.01 : 0.1) * r);
       if (need > worst) worst = need;
     }
-    if (worst > sub) sub = clamp(Math.ceil(worst), 1, maxSub * 3);
+    if (worst > sub) sub = clamp(Math.ceil(worst), 1, maxSub * (state.collisions === 'bounce' ? 6 : 3));
   }
   return { sub, dt: nominal / sub };
 }
@@ -5326,7 +5587,7 @@ function advanceSimulation() {
     if (state.showShadow) stepShadow(plan.dt);
   }
   // tides act on the whole field once per frame, not per substep
-  resolveTidal();
+  if (state.tidesOn !== false) resolveTidal();
   // a transient that ended this frame may have removed its body
   if (state.bodies.some(b => b.dead)) {
     state.bodies = state.bodies.filter(b => !b.dead);
@@ -5795,6 +6056,7 @@ function clearWorld() {
   state.simTime = 0;
   state.flashes = [];
   state.lastDeleted = null;
+  state.tidesOn = true;
   // the gas layer is part of the world too: left behind, its dust hangs frozen
   // against an empty field (the stepper stops once there is nothing to move)
   state.gas.length = 0;
@@ -6264,6 +6526,7 @@ function missionWorld(o) {
   state.shadow = null;
   // missions teach orbital mechanics: no lifecycles unless asked for
   state.evolution = false;
+  state.tidesOn = true;
   state.structures = [];
   state.evoLog = [];
   evoReseed('mission');
@@ -8875,6 +9138,7 @@ function evoInitScenario(key, sc) {
   state.pendingGas = state.gasOn ? key : null;
   state.evoLog = [];
   state.evolution = !(sc && sc.evolution === false);
+  state.tidesOn = !(sc && sc.tides === false);
   state.stellarClock = state.stellarClock == null ? 1 : state.stellarClock;
   state.structSeq = 0;
   if (sc && typeof sc.structures === 'function') {

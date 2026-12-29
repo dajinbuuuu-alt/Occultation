@@ -22,7 +22,7 @@ Choose a scenario in the **Simulation** panel on the left. The default is **Sola
 - **Experiments:** Kirkwood gaps, Trojans at L4 / L5, Roche disruption, Surprise me (seeded), Universe generator (seeded)
 - **Empty Sandbox**
 
-The deep-sky scenarios are illustrative reconstructions, not solved systems. Each scenario has a note that describes what it shows and suggests what to try. Seeded scenarios can be re-rolled, and the seed is kept in the address bar.
+The deep-sky scenarios use published masses, sizes, orbits and velocities, scaled into the simulator's units. Star and particle counts are reduced to fit the 700-body limit. Each note names its sources and says plainly what is scaled or modeled. Stellar evolution starts off in these scenes so the measured population stays at its epoch. Seeded scenarios can be re-rolled, and the seed is kept in the address bar.
 
 ## Things to try
 
@@ -34,7 +34,7 @@ The deep-sky scenarios are illustrative reconstructions, not solved systems. Eac
 
 ## Controls
 
-The **Simulation** panel holds the main run controls: Play / Pause, Step, ×10, Reset, Clear, Save PNG, sim speed, stellar evolution clock, gravity G, softening ε, trail length, collisions (Merge / Bounce / None), camera lock, and display overlays (Trails, Paths, Velocity, Force, Long exposure, Ellipse, ε rings, Shadow, Lensing). It also has Snapshot, Sound (sonification), Cinema mode and a music volume slider.
+The **Simulation** panel holds the main run controls: Play / Pause, Step, ×10, Reset, Clear, Save PNG, sim speed, stellar evolution clock, gravity G, softening ε, trail length, collisions (Merge / Bounce (elastic, e = 1.00) / None), camera lock, and display overlays (Trails, Paths, Velocity, Force, Long exposure, Ellipse, ε rings, Shadow, Lensing). It also has Snapshot, Sound (sonification), Cinema mode and a music volume slider.
 
 The **Body Spawner** panel lets you add bodies: Asteroid, Planet, Star, Black Hole, Nebula, Neutron star, Pulsar, Magnetar and Comet. You can set mass, radius, colour, starting lifecycle stage, and placement (free drag, or orbit around the dominant body, a chosen point or a chosen body). A selected body can be focused, twinned with a tiny velocity change, deleted, pinned or made massless.
 
