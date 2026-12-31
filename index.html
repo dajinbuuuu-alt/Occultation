@@ -304,6 +304,20 @@
     color:var(--paper);font-variant-numeric:tabular-nums;
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
   }
+  .sel-grav{
+    display:flex;align-items:baseline;justify-content:space-between;gap:8px;
+    margin-top:1px;padding:6px 8px;background:var(--ink-2);
+    border:1px solid var(--line-2);
+  }
+  .sel-grav.hidden{display:none}
+  .sel-grav span{
+    font-family:var(--mono);font-size:8px;letter-spacing:.14em;
+    text-transform:uppercase;color:var(--paper-faint);
+  }
+  .sel-grav b{
+    font-family:var(--mono);font-size:11.5px;font-weight:500;
+    color:var(--paper);font-variant-numeric:tabular-nums;white-space:nowrap;
+  }
 
   /* ---------------------------- conservation ---------------------------- */
   .cons-grid{
@@ -806,6 +820,7 @@ html[data-detail="lab"] #labPanel{display:block}
           </optgroup>
           <optgroup label="Built">
             <option value="solar">Solar System</option>
+            <option value="doubleplanets">What if: double planet mass</option>
             <option value="binary">Binary Star System</option>
             <option value="figure8">Figure-8 Three-Body</option>
             <option value="galaxies">Spiral Galaxy Collision</option>
@@ -1049,6 +1064,7 @@ html[data-detail="lab"] #labPanel{display:block}
           <div><span>radius</span><b id="selRad">-</b></div>
           <div><span>|force|</span><b id="selForce">-</b></div>
         </div>
+        <div class="sel-grav hidden" id="selGravRow"><span>surface gravity</span><b id="selGrav">-</b></div>
         <div class="sel-grid hidden" id="selEvoRow">
           <div><span>stage</span><b id="selStage">-</b></div>
           <div><span>class</span><b id="selClass">-</b></div>
@@ -1483,6 +1499,8 @@ function makeBody(o) {
     cls: o.cls || null,       // spectral class (O..Y, WR, C, S, DA..DZ)
     variant: o.variant || null,
     trackKey: o.trackKey || null,   // optional per-scenario track override
+    planetKey: o.planetKey != null ? o.planetKey : null, // index in REAL_PLANETS
+    sgScale: o.sgScale != null ? o.sgScale : 1,          // mass multiplier over the real planet
     track: null,
     ageMyr: 0,
     env: 0,                   // circumstellar envelope opacity 0..1
@@ -2190,6 +2208,23 @@ function body(x, y, vx, vy, m, r, color, type, test) {
   return { x, y, vx, vy, m, r, color, type, test: !!test };
 }
 
+/* Real published mass (kg), radius (m) and surface gravity (m/s^2, g = G M / R^2)
+   for the eight planets of the solar scene, in the same order as buildSolar's
+   defs. The panel multiplies the published gravity by the body's sgScale, so
+   the solar planets read their real values and the doubled-mass scene reads
+   exactly twice those values. */
+const G0 = 9.80665;     // standard gravity: 1 g in m/s^2
+const REAL_PLANETS = [
+  { name: 'Mercury', mass: 3.3011e23, radius: 2.4397e6, g: 3.70 },
+  { name: 'Venus',   mass: 4.8675e24, radius: 6.0518e6, g: 8.87 },
+  { name: 'Earth',   mass: 5.9722e24, radius: 6.371e6,  g: 9.81 },
+  { name: 'Mars',    mass: 6.4171e23, radius: 3.3895e6, g: 3.71 },
+  { name: 'Jupiter', mass: 1.8982e27, radius: 6.9911e7, g: 24.79 },
+  { name: 'Saturn',  mass: 5.6834e26, radius: 5.8232e7, g: 10.44 },
+  { name: 'Uranus',  mass: 8.6810e25, radius: 2.5362e7, g: 8.87 },
+  { name: 'Neptune', mass: 1.02413e26, radius: 2.4622e7, g: 11.15 }
+];
+
 function buildSolar() {
   const B = [];
   // 1 M_sun and the eight planets at their real mass ratios (1 unit = 1/2500 M_sun,
@@ -2205,11 +2240,14 @@ function buildSolar() {
     [474, 0.11, 8, '#8ee6e0'],
     [552, 0.115, 8, '#6f8bff']
   ];
-  for (const [d, m, r, c] of defs) {
+  for (const [pi, [d, m, r, c]] of defs.entries()) {
     const a = srnd(0, TAU);
     const x = Math.cos(a) * d, y = Math.sin(a) * d;
     const v = circVel(x, y, 0, 0, 2500, 1);
-    B.push(body(x, y, v.vx, v.vy, m, r, c, 'planet'));
+    const p = body(x, y, v.vx, v.vy, m, r, c, 'planet');
+    p.planetKey = pi;
+    p.sgScale = 1;
+    B.push(p);
   }
   for (let i = 0; i < 150; i++) {
     const d = srnd(236, 278), a = srnd(0, TAU);
@@ -2217,6 +2255,25 @@ function buildSolar() {
     const v = circVel(x, y, 0, 0, 2500, 1);
     const k = srnd(0.9, 1.07);
     B.push(body(x, y, v.vx * k, v.vy * k, 0.00001, 1.25, '#94a8bf', 'asteroid'));
+  }
+  return B;
+}
+
+/* What if every planet were twice as heavy but no bigger: the same Sun, the
+   same eight planets, distances, starting positions and display radii as the
+   solar scene. Only the planet masses are doubled; the Sun keeps its mass and
+   every starting velocity is the circular one built for the solar scene, so
+   the orbits stay almost the same while the pull between planets doubles. */
+function buildDoublePlanets() {
+  // Use the solar scene's random stream so every body starts in the same spot.
+  const salt = state.evoSeed != null ? String(state.evoSeed) + '|solar' : 'solar';
+  state.rngSeed = hashStr(salt);
+  state.rng = mulberry32(state.rngSeed);
+  const B = buildSolar();
+  for (const b of B) {
+    if (b.planetKey == null) continue;   // planets only; the Sun and belt stay as they are
+    b.m *= 2;
+    b.sgScale = 2;
   }
   return B;
 }
@@ -3036,6 +3093,7 @@ function buildCrabStructures() {
 
 const SCENARIOS = {
   solar:     { build: buildSolar,     softening: 4,   trail: 170, speed: 1,   collisions: 'merge', pad: 1.12 },
+  doubleplanets: { build: buildDoublePlanets, softening: 4, trail: 170, speed: 1, collisions: 'merge', pad: 1.12 },
   binary:    { build: buildBinary,    softening: 4,   trail: 200, speed: 1,   collisions: 'merge', pad: 1.12, evolution: false },
   figure8:   { build: buildFigure8,   softening: 1.5, trail: 260, speed: 1.1, collisions: 'off',   pad: 1.35, evolution: false },
   galaxies:  { build: buildGalaxies,  softening: 8,   trail: 46,  speed: 1.2, collisions: 'off',   pad: 1.06 },
@@ -3072,6 +3130,10 @@ const SCENARIO_NOTES = {
   solar: {
     desc: 'Every planet here is falling toward the star and missing, all at once.',
     try: 'The belt shears out of its clean ring as the planets keep tugging at it.'
+  },
+  doubleplanets: {
+    desc: 'The same solar system with every planet twice as heavy and the Sun unchanged.',
+    try: 'The orbits barely move, because the Sun still sets them. Select Earth or Jupiter: surface gravity is exactly double the real value.'
   },
   binary: {
     desc: 'Both stars circle a point that neither of them occupies.',
@@ -5746,6 +5808,14 @@ function updateHUD() {
   el('selSpeed').textContent = hypot(b.vx, b.vy).toFixed(2);
   el('selRad').textContent = b.r.toFixed(1);
   el('selForce').textContent = fmtNum(b.m * hypot(b.ax, b.ay));
+  const rp = b.planetKey != null ? REAL_PLANETS[b.planetKey] : null;
+  if (rp) {
+    const gs = rp.g * (b.sgScale || 1);
+    el('selGrav').textContent = gs.toFixed(2) + ' m/s\u00b2 (' + (gs / G0).toFixed(2) + ' g)';
+    el('selGravRow').classList.remove('hidden');
+  } else {
+    el('selGravRow').classList.add('hidden');
+  }
   evoInspector(b);
 
   const tw = findTwin(b);
@@ -9560,7 +9630,7 @@ function seedScenarioGas(key) {
     spawnNebulaAt(star.x * 0.55, star.y * 0.55, {
       mass: 9000, r: 240, births: 5, birthEvery: 20, hue: '#b98a6a'
     });
-  } else if (key === 'solar') {
+  } else if (key === 'solar' || key === 'doubleplanets') {
     spawnCloud(0, 0, { n: 400, r: 240, mass: 12 });   // faint zodiacal dust
   }
 }
@@ -9772,7 +9842,7 @@ const PLAIN_TEXT = [
 const PLAIN_STATS = ['objects', 'time passed'];
 const PLAIN_SLIDERS = { 'Sim speed': 'How fast time goes', 'Gravity G': 'Strength of gravity' };
 const PLAIN_SCENARIOS = {
-  solar: 'Our solar system', binary: 'Two suns', figure8: 'Three stars dancing',
+  solar: 'Our solar system', doubleplanets: 'Planets twice as heavy', binary: 'Two suns', figure8: 'Three stars dancing',
   galaxies: 'Two galaxies crashing', gargantua: 'A black hole', slingshot: 'A comet slingshot',
   nursery: 'Stars being born', corecollapse: 'A star becomes a black hole', trappist: 'Seven planets', kepler16: 'Two suns, one planet',
   alphacen: 'Our nearest neighbours', pluto: 'Pluto and Charon', kirkwood: 'Gaps in the belt',
