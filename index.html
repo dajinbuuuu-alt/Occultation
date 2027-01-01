@@ -821,6 +821,7 @@ html[data-detail="lab"] #labPanel{display:block}
           <optgroup label="Built">
             <option value="solar">Solar System</option>
             <option value="doubleplanets">What if: double planet mass</option>
+            <option value="sunblackhole">What if: sun becomes a black hole</option>
             <option value="binary">Binary Star System</option>
             <option value="figure8">Figure-8 Three-Body</option>
             <option value="galaxies">Spiral Galaxy Collision</option>
@@ -1501,6 +1502,9 @@ function makeBody(o) {
     trackKey: o.trackKey || null,   // optional per-scenario track override
     planetKey: o.planetKey != null ? o.planetKey : null, // index in REAL_PLANETS
     sgScale: o.sgScale != null ? o.sgScale : 1,          // mass multiplier over the real planet
+    bhRing: !!o.bhRing,   // quiet black hole look: shadow, photon ring, small accretion ring
+    noLight: !!o.noLight, // gives off no light (not used as the key light)
+    unlit: !!o.unlit,     // lit by nothing: no terminator, no glare, dimmed
     track: null,
     ageMyr: 0,
     env: 0,                   // circumstellar envelope opacity 0..1
@@ -2275,6 +2279,27 @@ function buildDoublePlanets() {
     b.m *= 2;
     b.sgScale = 2;
   }
+  return B;
+}
+
+/* What if the Sun were replaced by a black hole of exactly the same mass:
+   the same Sun mass (2500), the same eight planets, distances, starting
+   positions, velocities and the same belt as the solar scene. Gravity only
+   sees mass, so every orbit stays the same. The centre gives off no light,
+   so the planets are dark and the Sun is drawn as a quiet black hole. */
+function buildSunBlackHole() {
+  // Use the solar scene's random stream so every body starts in the same spot.
+  const salt = state.evoSeed != null ? String(state.evoSeed) + '|solar' : 'solar';
+  state.rngSeed = hashStr(salt);
+  state.rng = mulberry32(state.rngSeed);
+  const B = buildSolar();
+  const sun = B[0];
+  // Same centre, velocity and mass as the Sun. The 44-unit display radius is
+  // scaled by the black-hole stage look (x0.55) to about the Sun's old disc.
+  B[0] = body(sun.x, sun.y, sun.vx, sun.vy, sun.m, 44, '#ffd9a0', 'blackhole');
+  B[0].bhRing = true;
+  B[0].noLight = true;
+  for (const b of B) b.unlit = true;   // no sunlight reaches any of them
   return B;
 }
 
@@ -3094,6 +3119,7 @@ function buildCrabStructures() {
 const SCENARIOS = {
   solar:     { build: buildSolar,     softening: 4,   trail: 170, speed: 1,   collisions: 'merge', pad: 1.12 },
   doubleplanets: { build: buildDoublePlanets, softening: 4, trail: 170, speed: 1, collisions: 'merge', pad: 1.12 },
+  sunblackhole: { build: buildSunBlackHole, softening: 4, trail: 170, speed: 1, collisions: 'merge', pad: 1.12 },
   binary:    { build: buildBinary,    softening: 4,   trail: 200, speed: 1,   collisions: 'merge', pad: 1.12, evolution: false },
   figure8:   { build: buildFigure8,   softening: 1.5, trail: 260, speed: 1.1, collisions: 'off',   pad: 1.35, evolution: false },
   galaxies:  { build: buildGalaxies,  softening: 8,   trail: 46,  speed: 1.2, collisions: 'off',   pad: 1.06 },
@@ -3134,6 +3160,10 @@ const SCENARIO_NOTES = {
   doubleplanets: {
     desc: 'The same solar system with every planet twice as heavy and the Sun unchanged.',
     try: 'The orbits barely move, because the Sun still sets them. Select Earth or Jupiter: surface gravity is exactly double the real value.'
+  },
+  sunblackhole: {
+    desc: 'The Sun is replaced by a black hole of exactly the same mass, with every planet, distance and orbit unchanged.',
+    try: 'Every planet keeps its path, because gravity only feels mass. The planets are dark now: there is no sunlight left.'
   },
   binary: {
     desc: 'Both stars circle a point that neither of them occupies.',
@@ -3781,6 +3811,71 @@ function drawBlackHole(b, rr) {
   ctx.lineWidth = Math.max(0.8 / cam.zoom, rr * 0.022);
   ctx.beginPath();
   ctx.arc(0, 0, pr * 1.01, 0, TAU);
+  ctx.stroke();
+
+  ctx.restore();
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+/** a quiet stellar-mass black hole: a black shadow, a thin photon ring and a
+ *  small ember accretion ring that slowly turns. No bright disk: with the
+ *  Sun gone there is nothing to light one. */
+function drawSunHole(b, rr) {
+  const t = performance.now();
+  const spin = (t * 0.00016) % TAU;
+  const flick = 0.94 + 0.05 * Math.sin(t * 0.0013) + 0.01 * Math.sin(t * 0.0031 + 1.7);
+  ctx.save();
+  ctx.translate(b.x, b.y);
+
+  // 1: faint halo
+  ctx.globalCompositeOperation = 'lighter';
+  const halo = ctx.createRadialGradient(0, 0, rr * 0.9, 0, 0, rr * 3.1);
+  halo.addColorStop(0, 'rgba(255,200,146,' + (0.22 * flick).toFixed(3) + ')');
+  halo.addColorStop(0.4, 'rgba(255,160,96,0.06)');
+  halo.addColorStop(1, 'rgba(255,140,80,0)');
+  ctx.globalAlpha = 0.85;
+  ctx.fillStyle = halo;
+  ctx.beginPath(); ctx.arc(0, 0, rr * 3.1, 0, TAU); ctx.fill();
+
+  // 2: small accretion ring: three sheared arcs turning around the shadow
+  const ring = ctx.createRadialGradient(0, 0, rr * 1.24, 0, 0, rr * 1.62);
+  ring.addColorStop(0, 'rgba(255,236,206,0)');
+  ring.addColorStop(0.35, 'rgba(255,214,160,' + (0.62 * flick).toFixed(3) + ')');
+  ring.addColorStop(0.7, 'rgba(255,150,80,0.28)');
+  ring.addColorStop(1, 'rgba(255,120,60,0)');
+  ctx.strokeStyle = ring;
+  ctx.lineWidth = rr * 0.38;
+  ctx.lineCap = 'round';
+  for (let k = 0; k < 3; k++) {
+    const a0 = spin + k * TAU / 3;
+    ctx.beginPath();
+    ctx.arc(0, 0, rr * 1.42, a0, a0 + (TAU / 3) * 0.72);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  // 3: the shadow itself
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = '#020306';
+  ctx.beginPath();
+  ctx.arc(0, 0, rr, 0, TAU);
+  ctx.fill();
+
+  // 4: photon ring hugging the edge, and a hard hairline on top
+  ctx.globalCompositeOperation = 'lighter';
+  const pr = ctx.createRadialGradient(0, 0, rr * 0.94, 0, 0, rr * 1.28);
+  pr.addColorStop(0, 'rgba(255,240,214,0)');
+  pr.addColorStop(0.28, 'rgba(255,253,244,' + Math.min(1, 0.9 * flick + 0.1).toFixed(3) + ')');
+  pr.addColorStop(0.55, 'rgba(255,226,178,0.42)');
+  pr.addColorStop(1, 'rgba(255,190,126,0)');
+  ctx.fillStyle = pr;
+  ctx.beginPath();
+  ctx.arc(0, 0, rr * 1.28, 0, TAU);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,250,240,' + (0.62 + 0.12 * flick).toFixed(3) + ')';
+  ctx.lineWidth = Math.max(0.9 / cam.zoom, rr * 0.022);
+  ctx.beginPath();
+  ctx.arc(0, 0, rr * 1.04, 0, TAU);
   ctx.stroke();
 
   ctx.restore();
@@ -4914,14 +5009,14 @@ function drawBody(b) {
   const isBH = b.type === 'blackhole';
   const isStar = b.type === 'star';
   const bigOnScreen = rr * cam.zoom > 24;
-  const glowSize = rr * (isBH ? 10 : isStar ? 7.6 : b.type === 'asteroid' ? (bigOnScreen ? 2.2 : 4.4) : (bigOnScreen ? 2.6 : 6.2));
+  const glowSize = rr * (isBH ? (b.bhRing ? 3.4 : 10) : isStar ? 7.6 : b.type === 'asteroid' ? (bigOnScreen ? 2.2 : 4.4) : (bigOnScreen ? 2.6 : 6.2));
   const spr = glowSprite(b.color);
-  ctx.globalAlpha = b.type === 'asteroid' ? (bigOnScreen ? 0.14 : 0.3) : isBH ? 0.42 : (bigOnScreen ? 0.22 : 0.5);
+  ctx.globalAlpha = b.type === 'asteroid' ? (bigOnScreen ? 0.14 : 0.3) : isBH ? (b.bhRing ? 0.3 : 0.42) : (bigOnScreen ? 0.22 : 0.5);
   ctx.drawImage(spr, b.x - glowSize / 2, b.y - glowSize / 2, glowSize, glowSize);
   ctx.globalAlpha = 1;
 
   if (isBH) {
-    drawBlackHole(b, rr);
+    if (b.bhRing) drawSunHole(b, rr); else drawBlackHole(b, rr);
   } else if (isStar) {
     const ds = rr * 6.4;
     ctx.globalCompositeOperation = 'lighter';
@@ -4951,9 +5046,17 @@ function drawBody(b) {
     const tex = planetSprite(b);
     if (tex) ctx.drawImage(tex, b.x - rr, b.y - rr, rr * 2, rr * 2);
     else ctx.drawImage(coreSprite(b.color, b.type), b.x - rr, b.y - rr, rr * 2, rr * 2);
-    if (rr * cam.zoom > 3.5) drawAtmosphere(b, rr);
-    if (b !== lightBody && rr * cam.zoom > 3) shadeBody(b, rr);
-    if (rr * cam.zoom > 7) drawSpecular(b, rr);
+    if (b.unlit) {
+      // no star lights this world: a dim disc with no lit limb or glint
+      ctx.fillStyle = 'rgba(4,8,16,0.5)';
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, rr, 0, TAU);
+      ctx.fill();
+    } else {
+      if (rr * cam.zoom > 3.5) drawAtmosphere(b, rr);
+      if (b !== lightBody && rr * cam.zoom > 3) shadeBody(b, rr);
+      if (rr * cam.zoom > 7) drawSpecular(b, rr);
+    }
   }
 
   if (b.twinId) {
@@ -5527,7 +5630,10 @@ function render() {
   gasDraw(0);            // background dust: behind everything
   const B = state.bodies;
   lightBody = null;
-  for (let i = 0; i < B.length; i++) if (!lightBody || B[i].m > lightBody.m) lightBody = B[i];
+  for (let i = 0; i < B.length; i++) {
+    if (B[i].noLight || B[i].unlit) continue;   // a dark scene has no key light
+    if (!lightBody || B[i].m > lightBody.m) lightBody = B[i];
+  }
   drawBodiesWithLens(B);
   gasDraw(1);            // foreground dust: this is what gives extinction
 
@@ -9108,7 +9214,10 @@ function drawStellar(b) {
   const rr = Math.max(drawRadius(b), 1.05 / cam.zoom);
   const st = stageInfo(b.stage);
 
-  if (b.stage === 'blackhole') { drawBlackHole(b, rr); return true; }
+  if (b.stage === 'blackhole') {
+    if (b.bhRing) drawSunHole(b, rr); else drawBlackHole(b, rr);
+    return true;
+  }
 
   // --- neutron stars, pulsars, magnetars: tiny, very bright ---
   if (b.cls === 'ns' || st.cls === 'ns') {
@@ -9630,7 +9739,7 @@ function seedScenarioGas(key) {
     spawnNebulaAt(star.x * 0.55, star.y * 0.55, {
       mass: 9000, r: 240, births: 5, birthEvery: 20, hue: '#b98a6a'
     });
-  } else if (key === 'solar' || key === 'doubleplanets') {
+  } else if (key === 'solar' || key === 'doubleplanets' || key === 'sunblackhole') {
     spawnCloud(0, 0, { n: 400, r: 240, mass: 12 });   // faint zodiacal dust
   }
 }
@@ -9842,7 +9951,7 @@ const PLAIN_TEXT = [
 const PLAIN_STATS = ['objects', 'time passed'];
 const PLAIN_SLIDERS = { 'Sim speed': 'How fast time goes', 'Gravity G': 'Strength of gravity' };
 const PLAIN_SCENARIOS = {
-  solar: 'Our solar system', doubleplanets: 'Planets twice as heavy', binary: 'Two suns', figure8: 'Three stars dancing',
+  solar: 'Our solar system', doubleplanets: 'Planets twice as heavy', sunblackhole: 'A black hole where the Sun was', binary: 'Two suns', figure8: 'Three stars dancing',
   galaxies: 'Two galaxies crashing', gargantua: 'A black hole', slingshot: 'A comet slingshot',
   nursery: 'Stars being born', corecollapse: 'A star becomes a black hole', trappist: 'Seven planets', kepler16: 'Two suns, one planet',
   alphacen: 'Our nearest neighbours', pluto: 'Pluto and Charon', kirkwood: 'Gaps in the belt',
