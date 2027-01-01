@@ -822,6 +822,7 @@ html[data-detail="lab"] #labPanel{display:block}
             <option value="solar">Solar System</option>
             <option value="doubleplanets">What if: double planet mass</option>
             <option value="sunblackhole">What if: sun becomes a black hole</option>
+            <option value="jupiterstar">What if: Jupiter became a star</option>
             <option value="binary">Binary Star System</option>
             <option value="figure8">Figure-8 Three-Body</option>
             <option value="galaxies">Spiral Galaxy Collision</option>
@@ -1445,6 +1446,7 @@ const state = {
 
 const cam = { x: 0, y: 0, zoom: 1 };
 let lightBody = null;   // most massive body: used as the key light
+let lightBody2 = null;  // optional second light: a small star that is not the key light
 
 /* ------------------------------ body types ---------------------------- */
 /* Preset masses are chosen so the label and the number agree: 1 M\u2609 = 2500
@@ -1505,6 +1507,8 @@ function makeBody(o) {
     bhRing: !!o.bhRing,   // quiet black hole look: shadow, photon ring, small accretion ring
     noLight: !!o.noLight, // gives off no light (not used as the key light)
     unlit: !!o.unlit,     // lit by nothing: no terminator, no glare, dimmed
+    dwarfStar: !!o.dwarfStar, // small glowing red star with a soft halo and a second light
+    fixedStar: !!o.fixedStar, // a dwarf star that keeps its look: no lifecycle is attached
     track: null,
     ageMyr: 0,
     env: 0,                   // circumstellar envelope opacity 0..1
@@ -2300,6 +2304,25 @@ function buildSunBlackHole() {
   B[0].bhRing = true;
   B[0].noLight = true;
   for (const b of B) b.unlit = true;   // no sunlight reaches any of them
+  return B;
+}
+
+/* What if Jupiter were a small red dwarf: the solar scene with the Sun
+   unchanged and every orbit the same. Jupiter keeps its real mass (2.4 units,
+   far under the ~80 Jupiter masses fusion needs), so gravity is identical and
+   only its look changes: a small warm red star of its own that shines on the
+   planets as a second light. It is marked fixedStar so the stellar lifecycle
+   never attaches and never shrinks it to a brown dwarf. */
+function buildJupiterStar() {
+  // Use the solar scene's random stream so every body starts in the same spot.
+  const salt = state.evoSeed != null ? String(state.evoSeed) + '|solar' : 'solar';
+  state.rngSeed = hashStr(salt);
+  state.rng = mulberry32(state.rngSeed);
+  const B = buildSolar();
+  const j = B[5];   // Jupiter: sixth body, after the Sun and four inner planets
+  B[5] = body(j.x, j.y, j.vx, j.vy, j.m, 7, '#ff7a45', 'star');
+  B[5].dwarfStar = true;
+  B[5].fixedStar = true;
   return B;
 }
 
@@ -3120,6 +3143,7 @@ const SCENARIOS = {
   solar:     { build: buildSolar,     softening: 4,   trail: 170, speed: 1,   collisions: 'merge', pad: 1.12 },
   doubleplanets: { build: buildDoublePlanets, softening: 4, trail: 170, speed: 1, collisions: 'merge', pad: 1.12 },
   sunblackhole: { build: buildSunBlackHole, softening: 4, trail: 170, speed: 1, collisions: 'merge', pad: 1.12 },
+  jupiterstar: { build: buildJupiterStar, softening: 4, trail: 170, speed: 1, collisions: 'merge', pad: 1.12 },
   binary:    { build: buildBinary,    softening: 4,   trail: 200, speed: 1,   collisions: 'merge', pad: 1.12, evolution: false },
   figure8:   { build: buildFigure8,   softening: 1.5, trail: 260, speed: 1.1, collisions: 'off',   pad: 1.35, evolution: false },
   galaxies:  { build: buildGalaxies,  softening: 8,   trail: 46,  speed: 1.2, collisions: 'off',   pad: 1.06 },
@@ -3164,6 +3188,10 @@ const SCENARIO_NOTES = {
   sunblackhole: {
     desc: 'The Sun is replaced by a black hole of exactly the same mass, with every planet, distance and orbit unchanged.',
     try: 'Every planet keeps its path, because gravity only feels mass. The planets are dark now: there is no sunlight left.'
+  },
+  jupiterstar: {
+    desc: 'The solar system with the Sun unchanged, except Jupiter shines as a small red star in its own orbit. Jupiter keeps its real mass, so every orbit stays the same.',
+    try: 'The Sun still dominates the sky. Jupiter would really need about 80 times more mass to start fusion. A warm red light now falls on the side of each planet that faces Jupiter.'
   },
   binary: {
     desc: 'Both stars circle a point that neither of them occupies.',
@@ -4532,6 +4560,33 @@ function drawBooms() {
 
 const q0 = a => clamp(a * 1.4, 0, 1);
 
+/* warm light from the second star: only used when a scene has one (the
+   Jupiter star). It adds a faint red-orange lit side on top of the key light
+   and does nothing in every other scene, where lightBody2 is null. */
+function shadeBodyWarm(b, rr) {
+  const L = lightBody2;
+  if (!L || L === b) return;
+  const dx = L.x - b.x, dy = L.y - b.y;
+  const d = hypot(dx, dy);
+  if (d < 1e-6) return;
+  const nx = dx / d, ny = dy / d;
+  const g = ctx.createLinearGradient(
+    b.x + nx * rr, b.y + ny * rr,
+    b.x - nx * rr, b.y - ny * rr
+  );
+  g.addColorStop(0, 'rgba(255,146,92,0.30)');
+  g.addColorStop(0.45, 'rgba(255,112,68,0.10)');
+  g.addColorStop(1, 'rgba(255,90,50,0)');
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.beginPath();
+  ctx.arc(b.x, b.y, rr, 0, TAU);
+  ctx.clip();
+  ctx.fillStyle = g;
+  ctx.fillRect(b.x - rr, b.y - rr, rr * 2, rr * 2);
+  ctx.restore();
+}
+
 /** directional terminator: bodies are lit by the field's dominant mass */
 function shadeBody(b, rr) {
   const L = lightBody;
@@ -5009,7 +5064,7 @@ function drawBody(b) {
   const isBH = b.type === 'blackhole';
   const isStar = b.type === 'star';
   const bigOnScreen = rr * cam.zoom > 24;
-  const glowSize = rr * (isBH ? (b.bhRing ? 3.4 : 10) : isStar ? 7.6 : b.type === 'asteroid' ? (bigOnScreen ? 2.2 : 4.4) : (bigOnScreen ? 2.6 : 6.2));
+  const glowSize = rr * (isBH ? (b.bhRing ? 3.4 : 10) : isStar ? (b.dwarfStar ? 12 : 7.6) : b.type === 'asteroid' ? (bigOnScreen ? 2.2 : 4.4) : (bigOnScreen ? 2.6 : 6.2));
   const spr = glowSprite(b.color);
   ctx.globalAlpha = b.type === 'asteroid' ? (bigOnScreen ? 0.14 : 0.3) : isBH ? (b.bhRing ? 0.3 : 0.42) : (bigOnScreen ? 0.22 : 0.5);
   ctx.drawImage(spr, b.x - glowSize / 2, b.y - glowSize / 2, glowSize, glowSize);
@@ -5018,6 +5073,16 @@ function drawBody(b) {
   if (isBH) {
     if (b.bhRing) drawSunHole(b, rr); else drawBlackHole(b, rr);
   } else if (isStar) {
+    if (b.dwarfStar) {
+      // soft red halo: the star reads as a light source even at a distance
+      ctx.globalCompositeOperation = 'lighter';
+      const halo = ctx.createRadialGradient(b.x, b.y, rr * 0.8, b.x, b.y, rr * 9);
+      halo.addColorStop(0, 'rgba(255,190,120,0.34)');
+      halo.addColorStop(0.3, 'rgba(255,124,62,0.16)');
+      halo.addColorStop(1, 'rgba(255,90,40,0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath(); ctx.arc(b.x, b.y, rr * 9, 0, TAU); ctx.fill();
+    }
     const ds = rr * 6.4;
     ctx.globalCompositeOperation = 'lighter';
     ctx.globalAlpha = 0.9 + 0.08 * Math.sin(performance.now() * 0.0016 + b.x * 0.013);
@@ -5040,6 +5105,7 @@ function drawBody(b) {
       ctx.drawImage(rock, b.x - sz / 2, b.y - sz / 2, sz, sz);
     }
     if (b !== lightBody && rr * cam.zoom > 4) shadeBody(b, rr);
+    if (rr * cam.zoom > 4) shadeBodyWarm(b, rr);
   } else if (EXOTIC[b.type]) {
     drawExotic(b, rr);
   } else {
@@ -5055,6 +5121,7 @@ function drawBody(b) {
     } else {
       if (rr * cam.zoom > 3.5) drawAtmosphere(b, rr);
       if (b !== lightBody && rr * cam.zoom > 3) shadeBody(b, rr);
+      if (rr * cam.zoom > 3) shadeBodyWarm(b, rr);
       if (rr * cam.zoom > 7) drawSpecular(b, rr);
     }
   }
@@ -5630,8 +5697,10 @@ function render() {
   gasDraw(0);            // background dust: behind everything
   const B = state.bodies;
   lightBody = null;
+  lightBody2 = null;
   for (let i = 0; i < B.length; i++) {
     if (B[i].noLight || B[i].unlit) continue;   // a dark scene has no key light
+    if (B[i].dwarfStar) { if (!lightBody2 || B[i].m > lightBody2.m) lightBody2 = B[i]; continue; }
     if (!lightBody || B[i].m > lightBody.m) lightBody = B[i];
   }
   drawBodiesWithLens(B);
@@ -8291,6 +8360,7 @@ function applyStageLook(b) {
 /** attach a lifecycle to a body (idempotent) */
 function evoAttach(b, startStage) {
   if (b.evo) return b;
+  if (b.fixedStar) return b;   // a fixed dwarf star keeps its chosen look and never evolves
   b.baseR = b.r;
   b.ageMyr = 0;
   b.variant = b.variant || null;
@@ -9739,7 +9809,7 @@ function seedScenarioGas(key) {
     spawnNebulaAt(star.x * 0.55, star.y * 0.55, {
       mass: 9000, r: 240, births: 5, birthEvery: 20, hue: '#b98a6a'
     });
-  } else if (key === 'solar' || key === 'doubleplanets' || key === 'sunblackhole') {
+  } else if (key === 'solar' || key === 'doubleplanets' || key === 'sunblackhole' || key === 'jupiterstar') {
     spawnCloud(0, 0, { n: 400, r: 240, mass: 12 });   // faint zodiacal dust
   }
 }
@@ -9951,7 +10021,7 @@ const PLAIN_TEXT = [
 const PLAIN_STATS = ['objects', 'time passed'];
 const PLAIN_SLIDERS = { 'Sim speed': 'How fast time goes', 'Gravity G': 'Strength of gravity' };
 const PLAIN_SCENARIOS = {
-  solar: 'Our solar system', doubleplanets: 'Planets twice as heavy', sunblackhole: 'A black hole where the Sun was', binary: 'Two suns', figure8: 'Three stars dancing',
+  solar: 'Our solar system', doubleplanets: 'Planets twice as heavy', sunblackhole: 'A black hole where the Sun was', jupiterstar: 'Jupiter as a small red star', binary: 'Two suns', figure8: 'Three stars dancing',
   galaxies: 'Two galaxies crashing', gargantua: 'A black hole', slingshot: 'A comet slingshot',
   nursery: 'Stars being born', corecollapse: 'A star becomes a black hole', trappist: 'Seven planets', kepler16: 'Two suns, one planet',
   alphacen: 'Our nearest neighbours', pluto: 'Pluto and Charon', kirkwood: 'Gaps in the belt',
