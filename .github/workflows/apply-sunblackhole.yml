@@ -1,0 +1,29 @@
+name: apply-sunblackhole
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/apply-sunblackhole.yml'
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Apply patch
+        run: |
+          curl -fsSL https://paste.rs/cFVIt -o /tmp/p.patch
+          echo "86858f14aa6a9fd408364400682c1fcdaa6e901d7e576315ec16036d1c8ca4df  /tmp/p.patch" | sha256sum -c -
+          if git apply --check /tmp/p.patch; then
+            git apply /tmp/p.patch
+            git config user.name "Daiyun Chen"
+            git config user.email "dajinbuuuu@gmail.com"
+            git add index.html README.md
+            git commit -m "Add what-if Sun becomes a black hole scenario"
+            git push origin main
+          else
+            echo "Patch already applied"
+          fi
