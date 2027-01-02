@@ -823,6 +823,7 @@ html[data-detail="lab"] #labPanel{display:block}
             <option value="doubleplanets">What if: double planet mass</option>
             <option value="sunblackhole">What if: sun becomes a black hole</option>
             <option value="jupiterstar">What if: Jupiter became a star</option>
+            <option value="marsstar">What if: Mars became a star</option>
             <option value="binary">Binary Star System</option>
             <option value="figure8">Figure-8 Three-Body</option>
             <option value="galaxies">Spiral Galaxy Collision</option>
@@ -2326,6 +2327,25 @@ function buildJupiterStar() {
   return B;
 }
 
+/* What if Mars were a small red star: the solar scene with the Sun unchanged
+   and every orbit the same. Mars (B[4], after the Sun, Mercury, Venus and
+   Earth) keeps its real mass (0.0008 units, about 240,000 times under the
+   mass fusion needs), so gravity is identical and only its look changes: a
+   small warm red-orange star that shines on the planets as a second light.
+   It is marked fixedStar so the stellar lifecycle never attaches. */
+function buildMarsStar() {
+  // Use the solar scene's random stream so every body starts in the same spot.
+  const salt = state.evoSeed != null ? String(state.evoSeed) + '|solar' : 'solar';
+  state.rngSeed = hashStr(salt);
+  state.rng = mulberry32(state.rngSeed);
+  const B = buildSolar();
+  const m = B[4];   // Mars: fifth body, after the Sun, Mercury, Venus and Earth
+  B[4] = body(m.x, m.y, m.vx, m.vy, m.m, 7, '#ff6b4a', 'star');
+  B[4].dwarfStar = true;
+  B[4].fixedStar = true;
+  return B;
+}
+
 function buildBinary() {
   const B = [];
   const M = 2500, d = 240;
@@ -3144,6 +3164,7 @@ const SCENARIOS = {
   doubleplanets: { build: buildDoublePlanets, softening: 4, trail: 170, speed: 1, collisions: 'merge', pad: 1.12 },
   sunblackhole: { build: buildSunBlackHole, softening: 4, trail: 170, speed: 1, collisions: 'merge', pad: 1.12 },
   jupiterstar: { build: buildJupiterStar, softening: 4, trail: 170, speed: 1, collisions: 'merge', pad: 1.12 },
+  marsstar:  { build: buildMarsStar,  softening: 4, trail: 170, speed: 1, collisions: 'merge', pad: 1.12 },
   binary:    { build: buildBinary,    softening: 4,   trail: 200, speed: 1,   collisions: 'merge', pad: 1.12, evolution: false },
   figure8:   { build: buildFigure8,   softening: 1.5, trail: 260, speed: 1.1, collisions: 'off',   pad: 1.35, evolution: false },
   galaxies:  { build: buildGalaxies,  softening: 8,   trail: 46,  speed: 1.2, collisions: 'off',   pad: 1.06 },
@@ -3192,6 +3213,10 @@ const SCENARIO_NOTES = {
   jupiterstar: {
     desc: 'The solar system with the Sun unchanged, except Jupiter shines as a small red star in its own orbit. Jupiter keeps its real mass, so every orbit stays the same.',
     try: 'The Sun still dominates the sky. Jupiter would really need about 80 times more mass to start fusion. A warm red light now falls on the side of each planet that faces Jupiter.'
+  },
+  marsstar: {
+    desc: 'The solar system with the Sun unchanged, except Mars shines as a small red star in its own orbit. Mars keeps its real mass, so every orbit stays the same.',
+    try: 'The Sun still dominates the sky. Mars would really need about 240,000 times more mass to start fusion. A warm red light now falls on the side of each planet that faces Mars.'
   },
   binary: {
     desc: 'Both stars circle a point that neither of them occupies.',
@@ -9809,7 +9834,7 @@ function seedScenarioGas(key) {
     spawnNebulaAt(star.x * 0.55, star.y * 0.55, {
       mass: 9000, r: 240, births: 5, birthEvery: 20, hue: '#b98a6a'
     });
-  } else if (key === 'solar' || key === 'doubleplanets' || key === 'sunblackhole' || key === 'jupiterstar') {
+  } else if (key === 'solar' || key === 'doubleplanets' || key === 'sunblackhole' || key === 'jupiterstar' || key === 'marsstar') {
     spawnCloud(0, 0, { n: 400, r: 240, mass: 12 });   // faint zodiacal dust
   }
 }
@@ -10021,7 +10046,7 @@ const PLAIN_TEXT = [
 const PLAIN_STATS = ['objects', 'time passed'];
 const PLAIN_SLIDERS = { 'Sim speed': 'How fast time goes', 'Gravity G': 'Strength of gravity' };
 const PLAIN_SCENARIOS = {
-  solar: 'Our solar system', doubleplanets: 'Planets twice as heavy', sunblackhole: 'A black hole where the Sun was', jupiterstar: 'Jupiter as a small red star', binary: 'Two suns', figure8: 'Three stars dancing',
+  solar: 'Our solar system', doubleplanets: 'Planets twice as heavy', sunblackhole: 'A black hole where the Sun was', jupiterstar: 'Jupiter as a small red star', marsstar: 'Mars as a small red star', binary: 'Two suns', figure8: 'Three stars dancing',
   galaxies: 'Two galaxies crashing', gargantua: 'A black hole', slingshot: 'A comet slingshot',
   nursery: 'Stars being born', corecollapse: 'A star becomes a black hole', trappist: 'Seven planets', kepler16: 'Two suns, one planet',
   alphacen: 'Our nearest neighbours', pluto: 'Pluto and Charon', kirkwood: 'Gaps in the belt',
