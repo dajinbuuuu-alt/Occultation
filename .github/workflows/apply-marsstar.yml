@@ -1,0 +1,26 @@
+name: apply-marsstar
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/apply-marsstar.yml'
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Apply patch
+        run: |
+          curl -fsSL https://paste.rs/mr8U0 -o /tmp/mars.patch
+          echo "3b129e73aa8ee62252abe89821840e1e7b248491ce22060afe1b8a70d4278c9e  /tmp/mars.patch" | sha256sum -c -
+          git apply /tmp/mars.patch
+          git config user.name "Freebuff"
+          git config user.email "freebuff@users.noreply.github.com"
+          git add index.html README.md
+          git commit -m "Add what-if Mars becomes a star scenario"
+          git push origin main
